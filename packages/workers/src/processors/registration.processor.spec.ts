@@ -965,7 +965,7 @@ describe('Registration Processor', () => {
       id: 'evt_free_kit',
       availableSlots: 50,
       title: 'Treinão com Kit',
-      date: new Date('2026-11-20'),
+      date: new Date(Date.now() + 86400000 * 30),
       location: 'Parque Central',
       hasKit: true,
     };

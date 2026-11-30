@@ -127,10 +127,10 @@ if (event.tenantId !== user.tenantId) {
 
       <div class="border-t border-ink-muted/20 pt-6 mb-6">
         <h3 class="font-heading text-sm font-bold text-ink uppercase tracking-wider mb-4">
-          Informações Básicas / Descrição
+          Descrição / Sobre a Competição
         </h3>
-        <div class="bg-surface border border-ink-muted/20 p-4 text-ink font-sans text-xs whitespace-pre-wrap max-h-48 overflow-y-auto">
-          {event.description || 'SEM DESCRIÇÃO INFORMADA'}
+        <div class="bg-surface border border-ink-muted/20 p-4 text-ink font-sans text-xs max-h-48 overflow-y-auto markdown-body space-y-3">
+          <Fragment set:html={event.description ? marked.parse(event.description, { breaks: true }) : 'SEM DESCRIÇÃO INFORMADA'} />
         </div>
       </div>
 

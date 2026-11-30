@@ -2,7 +2,7 @@
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import { PrismaClient } from '@prisma/client';
 import { marked } from 'marked';
-import { sanitizeGoogleMapsEmbedUrl, sanitizeYouTubeEmbedUrl, getCategoryBatchStatus } from '@syncflow/shared';
+import { sanitizeGoogleMapsEmbedUrl, sanitizeYouTubeEmbedUrl, getCategoryBatchStatus, stripMarkdownToPlainText } from '@syncflow/shared';
 import EventRegistrationCta from '../../components/react/EventRegistrationCta';
 
 const { userId } = Astro.locals.auth();
@@ -127,10 +127,10 @@ O cancelamento da inscrição obedecerá aos prazos e condições definidas em l
 O participante cede gratuitamente os direitos de uso de sua imagem (fotos e vídeos capturados durante o evento) para fins de divulgação e publicidade do evento e da plataforma organizadora.`;
 ---
 
-<BaseLayout title={event.title} description={event.description || ''}>
+<BaseLayout title={event.title} description={stripMarkdownToPlainText(event.description) || undefined}>
   <!-- Top Header HUD -->
-  <section class="bg-surface border-b border-ink-muted/20 py-8 px-6">
-    <div class="max-w-7xl mx-auto flex flex-col items-start font-mono text-xs tracking-widest text-ink-muted gap-2">
+  <section class="bg-surface border-b border-ink-muted/20 py-6 sm:py-8 px-4 sm:px-6 w-full min-w-0">
+    <div class="max-w-7xl mx-auto flex flex-col items-start font-mono text-xs tracking-widest text-ink-muted gap-2 w-full min-w-0">
       <a href="/" class="hover:text-accent transition-colors uppercase flex items-center gap-1.5 mb-2">
         &larr; Voltar para a listagem
       </a>
@@ -141,7 +141,7 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
   </section>
 
   <!-- Corpo da Página -->
-  <section class="max-w-7xl mx-auto px-6 py-12 flex-grow">
+  <section class="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12 flex-grow w-full min-w-0">
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-12 items-start">
       <!-- Coluna Esquerda: Informações do Evento (2/3) -->
       <div class="lg:col-span-2 space-y-8">
@@ -187,9 +187,15 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
 
         <div class="border-t border-ink-muted/20 pt-8 space-y-6">
           <h2 class="font-heading text-lg font-bold text-ink uppercase tracking-wider">Sobre a Competição</h2>
-          <p class="text-ink-muted text-sm leading-relaxed whitespace-pre-line font-sans">
-            {event.description || 'Nenhuma descrição detalhada disponível para este evento.'}
-          </p>
+          {event.description ? (
+            <div class="text-ink-muted text-sm leading-relaxed font-sans space-y-3 markdown-body">
+              <Fragment set:html={marked.parse(event.description, { breaks: true })} />
+            </div>
+          ) : (
+            <p class="text-ink-muted text-sm leading-relaxed font-sans">
+              Nenhuma descrição detalhada disponível para este evento.
+            </p>
+          )}
 
           {trailerEmbedUrl && (
             <div class="mt-8 border-t border-ink-muted/20 pt-6">

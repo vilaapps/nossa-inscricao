@@ -51,6 +51,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
     }
 
     const normalized = normalizeEventPayload({
+      description,
       hasKit,
       kitSizes,
       adminFeeRate,
@@ -144,7 +145,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
         data: {
           title,
           slug,
-          description: description || '',
+          description: normalized.description,
           date: new Date(date),
           registrationOpensAt: registrationOpensAt ? new Date(registrationOpensAt) : null,
           availableSlots: Number(availableSlots),

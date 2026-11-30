@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { validateEventPayload, normalizeEventPayload, EventPayloadInput } from './event-payload';
+import { validateEventPayload, normalizeEventPayload, stripMarkdownToPlainText, EventPayloadInput } from './event-payload';
 
 describe('validateEventPayload', () => {
   const referenceNow = new Date('2026-05-01T12:00:00.000Z');
@@ -258,5 +258,57 @@ describe('normalizeEventPayload', () => {
 
     // Assert
     expect(normalized.adminFeeRate).toBeNull();
+    expect(normalized.description).toBe('');
+  });
+
+  // Deve preservar quebras de linha e Markdown na descrição removendo espaços excedentes nas bordas
+  it('should preserve line breaks and markdown in description while normalizing CRLF and trimming edges', () => {
+    // Arrange
+    const payload: EventPayloadInput = {
+      name: 'Treinão de Natal',
+      description: '  **Largada:** 05h30\r\nPercurso pelo Morro do Moreno.\n- Hidratação inclusa  ',
+    };
+
+    // Act
+    const normalized = normalizeEventPayload(payload);
+
+    // Assert
+    expect(normalized.description).toBe('**Largada:** 05h30\nPercurso pelo Morro do Moreno.\n- Hidratação inclusa');
+  });
+});
+
+describe('stripMarkdownToPlainText', () => {
+  // Deve retornar string vazia quando a descrição for nula, indefinida ou vazia
+  it('should return empty string when input is null, undefined or empty', () => {
+    // Arrange & Act & Assert
+    expect(stripMarkdownToPlainText(undefined)).toBe('');
+    expect(stripMarkdownToPlainText(null)).toBe('');
+    expect(stripMarkdownToPlainText('')).toBe('');
+  });
+
+  // Deve converter formatação Markdown e quebras de linha em texto puro legível
+  it('should strip markdown formatting and collapse line breaks into clean plain text', () => {
+    // Arrange
+    const markdown = [
+      '# Sobre a Prova',
+      '> Treinão comunitário',
+      '**Largada:** 05h30 na _Praia da Costa_ com ~~taxa~~ `chip` incluso.',
+      '- Percurso 5km',
+      '1. Kit hidratação',
+      '![Mapa](https://exemplo.com/mapa.png)',
+      'Mais detalhes no [site oficial](https://exemplo.com).',
+      '---',
+      '```txt',
+      'bloco ignorado',
+      '```',
+    ].join('\r\n');
+
+    // Act
+    const plain = stripMarkdownToPlainText(markdown);
+
+    // Assert
+    expect(plain).toBe(
+      'Sobre a Prova Treinão comunitário Largada: 05h30 na Praia da Costa com taxa chip incluso. Percurso 5km Kit hidratação Mapa Mais detalhes no site oficial.',
+    );
   });
 });
