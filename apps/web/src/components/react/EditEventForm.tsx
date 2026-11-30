@@ -189,6 +189,7 @@ export default function EditEventForm({ event, isAdmin = false }: EditEventFormP
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const [showDescriptionPreview, setShowDescriptionPreview] = useState(false);
   const [showMarkdownPreview, setShowMarkdownPreview] = useState(false);
 
   const handleSuggestContract = () => {
@@ -482,6 +483,45 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
             onChange={(e) => setTitle(e.target.value)}
             className="w-full bg-surface border border-ink-muted/30 text-ink text-sm md:text-base px-4 py-3 outline-none focus:border-accent transition-colors uppercase placeholder:text-ink-muted/40"
           />
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="description"
+              className="text-xs md:text-sm uppercase block tracking-wider font-semibold text-ink"
+            >
+              Descrição / Sobre a Competição <span className="text-ink-muted font-normal">— Opcional</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => setShowDescriptionPreview(!showDescriptionPreview)}
+              className="text-xs text-accent hover:underline uppercase cursor-pointer"
+            >
+              {showDescriptionPreview ? "Editar Texto" : "Visualizar Markdown"}
+            </button>
+          </div>
+
+          {showDescriptionPreview ? (
+            <div
+              className="w-full bg-surface border border-ink-muted/20 p-4 min-h-[7rem] max-h-64 overflow-y-auto text-ink text-xs md:text-sm font-sans leading-relaxed markdown-body"
+              dangerouslySetInnerHTML={{
+                __html: marked.parse(description || "Nenhuma descrição inserida.", { breaks: true }) as string,
+              }}
+            />
+          ) : (
+            <textarea
+              id="description"
+              rows={4}
+              placeholder="Apresente os detalhes da competição, percursos, horários de largada, entrega de kits e premiação..."
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full bg-surface border border-ink-muted/30 text-ink text-sm px-4 py-3 outline-none focus:border-accent transition-colors font-sans leading-relaxed placeholder:text-ink-muted/40"
+            />
+          )}
+          <span className="text-[11px] text-ink-muted block">
+            Aceita texto simples com quebras de linha ou formatação Markdown (**negrito**, listas, links).
+          </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

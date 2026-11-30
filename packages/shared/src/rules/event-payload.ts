@@ -2,6 +2,7 @@ import type { ValidationResult } from './batch-validation';
 
 export interface EventPayloadInput {
   name?: string;
+  description?: string | null;
   date?: Date | string | null;
   registrationOpensAt?: Date | string | null;
   hasKit?: boolean;
@@ -11,6 +12,7 @@ export interface EventPayloadInput {
 
 export interface NormalizedEventPayload {
   name?: string;
+  description: string;
   date?: Date | string | null;
   registrationOpensAt?: Date | string | null;
   hasKit: boolean;
@@ -76,10 +78,13 @@ export function validateEventPayload(
 
 /**
  * Normaliza os campos do evento garantindo descarte de kitSizes caso hasKit seja false,
- * remoção de duplicidades e conversão do adminFeeRate.
+ * remoção de duplicidades, normalização da descrição opcional e conversão do adminFeeRate.
  */
 export function normalizeEventPayload(payload: EventPayloadInput): NormalizedEventPayload {
   const hasKit = Boolean(payload.hasKit);
+  const description = typeof payload.description === 'string'
+    ? payload.description.replace(/\r\n/g, '\n').trim()
+    : '';
 
   let kitSizes: string[] = [];
   if (hasKit && payload.kitSizes) {
@@ -97,8 +102,33 @@ export function normalizeEventPayload(payload: EventPayloadInput): NormalizedEve
 
   return {
     ...payload,
+    description,
     hasKit,
     kitSizes,
     adminFeeRate,
   };
+}
+
+/**
+ * Converte texto em Markdown ou texto simples com quebras de linha em texto puro limpo,
+ * ideal para resumos em cards e meta tags de SEO/OpenGraph.
+ */
+export function stripMarkdownToPlainText(input?: string | null): string {
+  if (!input) {
+    return '';
+  }
+
+  return input
+    .replace(/\r\n/g, '\n')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]*>[ \t]?/gm, '')
+    .replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+/gm, '')
+    .replace(/^[ \t]*(?:---|\*\*\*|___)[ \t]*$/gm, '')
+    .replace(/(\*\*|__|\*|_|~~|`)/g, '')
+    .replace(/\n+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }

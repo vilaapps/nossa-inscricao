@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import { PrismaClient } from '@prisma/client';
+import { stripMarkdownToPlainText } from '@syncflow/shared';
 
 const prisma = new PrismaClient();
 
@@ -180,7 +181,7 @@ const getStartingPrice = (event: any) => {
 
                   <!-- Descricao Curta -->
                   <p class="text-ink-muted text-xs sm:text-sm mt-3 font-sans line-clamp-3 leading-relaxed font-medium">
-                    {event.description}
+                    {stripMarkdownToPlainText(event.description)}
                   </p>
                 </a>
               </div>
