@@ -109,11 +109,16 @@ export function checkCategoryEligibility(
   const athGender = (athlete.gender ?? '').toUpperCase().trim();
 
   if (catGender !== 'MISTO' && catGender !== '' && catGender !== athGender) {
-    const isMale = catGender === 'MASCULINO';
+    const genderLabels: Record<string, string> = {
+      MASCULINO: 'masculino',
+      FEMININO: 'feminino',
+      OUTROS: 'outros',
+    };
+    const label = genderLabels[catGender] ?? catGender.toLowerCase();
     return {
       eligible: false,
       reason: 'GENDER_MISMATCH',
-      message: `Categoria exclusiva para o gênero ${isMale ? 'masculino' : 'feminino'}.`,
+      message: `Categoria exclusiva para o gênero ${label}.`,
       details: {
         requiredGender: catGender,
         athleteGender: athGender,

@@ -41,8 +41,14 @@
 
 <script is:inline>
   window._cyberDialogResolve = null;
+  window._cyberDialogHideTimer = null;
 
   function showCyberDialog(options) {
+    if (window._cyberDialogHideTimer) {
+      clearTimeout(window._cyberDialogHideTimer);
+      window._cyberDialogHideTimer = null;
+    }
+
     const overlay = document.getElementById('cyber-dialog-overlay');
     const box = document.getElementById('cyber-dialog-box');
     const title = document.getElementById('cyber-dialog-title');
@@ -96,8 +102,12 @@
     const cleanup = () => {
       box.classList.remove('scale-100', 'opacity-100');
       box.classList.add('scale-95', 'opacity-0');
-      setTimeout(() => {
+      if (window._cyberDialogHideTimer) {
+        clearTimeout(window._cyberDialogHideTimer);
+      }
+      window._cyberDialogHideTimer = setTimeout(() => {
         overlay.classList.add('hidden');
+        window._cyberDialogHideTimer = null;
       }, 200);
       btnConfirm.onclick = null;
       btnCancel.onclick = null;
@@ -105,16 +115,20 @@
     };
 
     btnConfirm.onclick = () => {
+      const resolver = window._cyberDialogResolve;
+      window._cyberDialogResolve = null;
       cleanup();
-      if (window._cyberDialogResolve) {
-        window._cyberDialogResolve(options.isPrompt ? input.value : true);
+      if (resolver) {
+        resolver(options.isPrompt ? input.value : true);
       }
     };
 
     btnCancel.onclick = () => {
+      const resolver = window._cyberDialogResolve;
+      window._cyberDialogResolve = null;
       cleanup();
-      if (window._cyberDialogResolve) {
-        window._cyberDialogResolve(options.isPrompt ? null : false);
+      if (resolver) {
+        resolver(options.isPrompt ? null : false);
       }
     };
 

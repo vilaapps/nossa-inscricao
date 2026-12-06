@@ -878,6 +878,7 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
                     <option value="MISTO">MISTO / LIVRE</option>
                     <option value="MASCULINO">MASCULINO</option>
                     <option value="FEMININO">FEMININO</option>
+                    <option value="OUTROS">OUTROS</option>
                   </select>
                 </div>
 

@@ -37,6 +37,7 @@ describe('renderReceiptPdf', () => {
     // Arrange
     const freeEventData: ReceiptData = {
       ...baseReceiptData,
+      athleteGender: 'OUTROS',
       amountPaid: 0,
       receiptCode: 'REC-FREE-1234',
       verificationUrl: 'https://syncflow.com/verificar/REC-FREE-1234',

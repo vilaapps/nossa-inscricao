@@ -15,6 +15,8 @@ if (user.role !== 'ADMIN') {
   return Astro.redirect('/painel-organizador');
 }
 
+Astro.response.headers.set('Cache-Control', 'private, no-store, must-revalidate');
+
 // Super Admin: Buscar todos os eventos ativos (não excluídos via soft delete)
 const events = await prisma.event.findMany({
   where: { deletedAt: null },
@@ -146,7 +148,7 @@ events.forEach((event) => {
       <h3 class="font-heading text-lg font-bold text-ink uppercase tracking-wider border-b border-ink-muted/20 pb-4 flex items-center gap-2">
         <span>Moderação de Novos Organizadores</span>
         {pendingOrganizers.length > 0 && (
-          <span class="bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs px-2.5 py-0.5 font-mono tracking-normal animate-pulse font-bold">
+          <span id="pending-organizers-badge" class="bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs px-2.5 py-0.5 font-mono tracking-normal animate-pulse font-bold">
             {pendingOrganizers.length} Pendentes
           </span>
         )}
@@ -157,7 +159,7 @@ events.forEach((event) => {
           Nenhuma solicitação de parceria aguardando análise no momento.
         </div>
       ) : (
-        <div class="border border-ink-muted/20 overflow-x-auto shadow-sm">
+        <div id="pending-organizers-container" class="border border-ink-muted/20 overflow-x-auto shadow-sm">
           <table class="w-full text-left border-collapse font-mono">
             <thead>
               <tr class="bg-surface text-ink-muted border-b border-ink-muted/20 text-xs uppercase tracking-wider">
@@ -170,7 +172,7 @@ events.forEach((event) => {
             </thead>
             <tbody class="divide-y divide-ink-muted/10 bg-surface-alt text-xs">
               {pendingOrganizers.map((req) => (
-                <tr class="hover:bg-surface/50 transition-colors">
+                <tr data-organizer-row={req.id} class="hover:bg-surface/50 transition-colors">
                   <td class="p-4 font-bold text-ink uppercase">{req.organizationName}</td>
                   <td class="p-4 text-ink font-semibold">{req.cpfCnpj}</td>
                   <td class="p-4 text-ink-muted">
@@ -402,12 +404,35 @@ events.forEach((event) => {
 
   <!-- Scripts de Ação do Administrador -->
   <script is:inline>
+    function refreshAdminDashboard() {
+      window.location.replace(`${window.location.pathname}?_t=${Date.now()}`);
+    }
+
+    function removeOrganizerRowFromDom(requestId) {
+      const row = document.querySelector(`[data-organizer-row="${requestId}"]`);
+      if (row) {
+        row.remove();
+      }
+      const remaining = document.querySelectorAll('[data-organizer-row]').length;
+      const badge = document.getElementById('pending-organizers-badge');
+      const container = document.getElementById('pending-organizers-container');
+      if (remaining === 0) {
+        if (badge) badge.remove();
+        if (container) {
+          container.outerHTML = '<div class="bg-surface-alt border border-ink-muted/20 p-8 text-center text-ink-muted uppercase shadow-sm">Nenhuma solicitação de parceria aguardando análise no momento.</div>';
+        }
+      } else if (badge) {
+        badge.textContent = `${remaining} Pendentes`;
+      }
+    }
+
     async function aprovarOrganizador(requestId) {
       if (!await window.cyberConfirm('Deseja aprovar esta organização e promover o usuário a Organizador?')) return;
 
       try {
         const response = await fetch('/api/admin/organizadores/aprovar', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: {
             'Content-Type': 'application/json',
           },
@@ -420,8 +445,9 @@ events.forEach((event) => {
           throw new Error(data.message || 'Erro ao aprovar organizador.');
         }
 
+        removeOrganizerRowFromDom(requestId);
         await window.cyberAlert('Parceiro aprovado e organização criada com sucesso!');
-        window.location.reload();
+        refreshAdminDashboard();
       } catch (err) {
         await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
       }
@@ -434,6 +460,7 @@ events.forEach((event) => {
       try {
         const response = await fetch('/api/admin/organizadores/reprovar', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: {
             'Content-Type': 'application/json',
           },
@@ -446,8 +473,9 @@ events.forEach((event) => {
           throw new Error(data.message || 'Erro ao reprovar organizador.');
         }
 
+        removeOrganizerRowFromDom(requestId);
         await window.cyberAlert('Solicitação de parceria reprovada.');
-        window.location.reload();
+        refreshAdminDashboard();
       } catch (err) {
         await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
       }

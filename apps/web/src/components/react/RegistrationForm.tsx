@@ -5,6 +5,21 @@ import {
   checkCategoryEligibility,
   generatePixQrDataUrl,
 } from '@syncflow/shared';
+import SafeMarkdownPreview from './SafeMarkdownPreview';
+
+const DEFAULT_CONTRACT_TEXT = `CONTRATO E REGULAMENTO PADRÃO DE INSCRIÇÃO EM EVENTOS
+
+1. DO OBJETIVO E ACEITE DOS TERMOS
+Ao se inscrever neste evento, o participante declara estar de acordo com todas as regras e condições estabelecidas pelo organizador, bem como as normas de segurança do local da prova.
+
+2. DAS CONDIÇÕES FÍSICAS E RESPONSABILIDADE
+O participante assume total responsabilidade por suas condições de saúde física e mental, declarando-se apto a participar das atividades propostas e isentando os organizadores de qualquer responsabilidade por acidentes ou problemas de saúde ocorridos durante o evento.
+
+3. DO CANCELAMENTO E REEMBOLSO
+O cancelamento da inscrição obedecerá aos prazos e condições definidas em lei (Código de Defesa do Consumidor). Solicitações feitas fora do prazo legal não darão direito a reembolso dos valores pagos.
+
+4. DIREITO DE IMAGEM
+O participante cede gratuitamente os direitos de uso de sua imagem (fotos e vídeos capturados durante o evento) para fins de divulgação e publicidade do evento e da plataforma organizadora.`;
 
 interface CategoryBatch {
   id: string;
@@ -41,6 +56,8 @@ interface RegistrationFormProps {
   categories: Category[];
   batches: CategoryBatch[];
   commissionRate?: number;
+  contractText?: string | null;
+  contractPdf?: string | null;
 }
 
 export default function RegistrationForm({
@@ -54,6 +71,8 @@ export default function RegistrationForm({
   categories,
   batches,
   commissionRate = 0,
+  contractText = null,
+  contractPdf = null,
 }: RegistrationFormProps) {
   const [step, setStep] = useState(1);
 
@@ -70,7 +89,8 @@ export default function RegistrationForm({
   const [cpf, setCpf] = useState('');
   const [phone, setPhone] = useState('');
   const [athleteBirthDate, setAthleteBirthDate] = useState('');
-  const [athleteGender, setAthleteGender] = useState<'MASCULINO' | 'FEMININO'>('MASCULINO');
+  const [athleteGender, setAthleteGender] = useState<'MASCULINO' | 'FEMININO' | 'OUTROS'>('MASCULINO');
+  const [isContractModalOpen, setIsContractModalOpen] = useState(false);
   const availableKitSizes = kitSizes && kitSizes.length > 0 ? kitSizes : ['P', 'M', 'G', 'GG'];
   const [shirtSize, setShirtSize] = useState(availableKitSizes[0] || 'M');
 
@@ -481,6 +501,17 @@ export default function RegistrationForm({
     };
   }, [pixQrCode]);
 
+  useEffect(() => {
+    if (!isContractModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsContractModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isContractModalOpen]);
+
   const handleCopyPix = () => {
     if (!pixQrCode) return;
     navigator.clipboard.writeText(pixQrCode);
@@ -682,11 +713,12 @@ export default function RegistrationForm({
                 <select
                   id="gender"
                   value={athleteGender}
-                  onChange={(e) => setAthleteGender(e.target.value as 'MASCULINO' | 'FEMININO')}
+                  onChange={(e) => setAthleteGender(e.target.value as 'MASCULINO' | 'FEMININO' | 'OUTROS')}
                   className="w-full bg-surface border border-ink-muted/30 text-ink text-base px-4 py-3.5 outline-none focus:border-emerald-500 transition-colors cursor-pointer"
                 >
                   <option value="MASCULINO">MASCULINO</option>
                   <option value="FEMININO">FEMININO</option>
+                  <option value="OUTROS">OUTROS</option>
                 </select>
               </div>
             </div>
@@ -980,9 +1012,21 @@ export default function RegistrationForm({
               className="accent-emerald-500 w-4 h-4 mt-0.5 bg-surface border-ink-muted/30 cursor-pointer"
             />
             <span>
+              Declaro que aceito o{' '}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsContractModalOpen(true);
+                }}
+                className="text-emerald-600 dark:text-emerald-400 underline font-bold hover:opacity-80 cursor-pointer"
+              >
+                regulamento oficial
+              </button>{' '}
               {isFree
-                ? 'Declaro que aceito o regulamento oficial e confirmo minha inscrição gratuita.'
-                : `Declaro que aceito o regulamento oficial e concordo com o pagamento de ${formatPrice(orderCalc.total)} via ${
+                ? 'e confirmo minha inscrição gratuita.'
+                : `e concordo com o pagamento de ${formatPrice(orderCalc.total)} via ${
                     paymentMethod === 'PIX' ? 'PIX' : 'Cartão de Crédito'
                   }.`}
             </span>
@@ -1237,6 +1281,84 @@ export default function RegistrationForm({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* MODAL SOBREPOSTO DO REGULAMENTO OFICIAL */}
+      {isContractModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="contract-modal-title"
+          onClick={() => setIsContractModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-surface-alt border-2 border-ink w-full max-w-3xl max-h-[85vh] flex flex-col relative shadow-2xl"
+          >
+            <div className="absolute top-0 right-0 w-8 h-8 border-t border-r border-emerald-500/50 pointer-events-none"></div>
+
+            <div className="flex items-center justify-between border-b border-ink-muted/20 px-6 py-4 bg-surface font-mono">
+              <div>
+                <div className="text-[11px] uppercase tracking-widest text-emerald-600 dark:text-emerald-400 font-bold">
+                  DOCUMENTO OFICIAL // LEITURA DE TERMOS
+                </div>
+                <h3 id="contract-modal-title" className="font-heading text-base md:text-lg font-extrabold uppercase text-ink tracking-wider mt-0.5">
+                  Regulamento — {eventTitle}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsContractModalOpen(false)}
+                aria-label="Fechar regulamento"
+                className="border border-ink-muted/30 hover:border-ink text-ink-muted hover:text-ink px-3 py-1.5 text-xs uppercase font-bold tracking-wider transition-colors cursor-pointer"
+              >
+                ✕ Fechar
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-grow space-y-4">
+              {contractPdf ? (
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-surface border border-ink-muted/20 p-4 font-mono text-xs">
+                    <span className="text-ink font-semibold uppercase">
+                      Regulamento disponibilizado em formato PDF oficial
+                    </span>
+                    <a
+                      href={contractPdf}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="border border-emerald-500/50 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 px-4 py-2 uppercase font-bold tracking-wider text-center transition-colors"
+                    >
+                      Abrir PDF em Nova Aba
+                    </a>
+                  </div>
+                  <iframe
+                    src={contractPdf}
+                    sandbox="allow-same-origin"
+                    title={`Regulamento oficial de ${eventTitle}`}
+                    className="w-full h-[55vh] border border-ink-muted/20 bg-surface"
+                  />
+                </div>
+              ) : (
+                <SafeMarkdownPreview
+                  markdown={contractText || DEFAULT_CONTRACT_TEXT}
+                  className="text-xs md:text-sm text-ink font-sans leading-relaxed"
+                />
+              )}
+            </div>
+
+            <div className="border-t border-ink-muted/20 px-6 py-4 bg-surface flex justify-end font-mono">
+              <button
+                type="button"
+                onClick={() => setIsContractModalOpen(false)}
+                className="bg-emerald-500 hover:bg-emerald-600 text-black text-xs uppercase px-6 py-2.5 font-extrabold tracking-widest transition-colors cursor-pointer"
+              >
+                Entendi, Voltar à Inscrição
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

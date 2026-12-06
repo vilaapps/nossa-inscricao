@@ -5,3 +5,4 @@ export * from './batch-validation';
 export * from './event-payload';
 export * from './embed-sanitizer';
 export * from './html-sanitizer';
+export * from './share-event';

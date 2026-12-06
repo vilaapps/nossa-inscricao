@@ -116,7 +116,7 @@ model Category {
   tenantId       String
   tenant         Tenant         @relation(fields: [tenantId], references: [id])
   name           String         // ex: "5k Geral", "10k Masculino"
-  gender         String         @default("MISTO") // MASCULINO, FEMININO, MISTO
+  gender         String         @default("MISTO") // MASCULINO, FEMININO, OUTROS, MISTO
   minAge         Int?
   maxAge         Int?
   price          Decimal        @db.Decimal(10, 2)
@@ -197,7 +197,7 @@ model Registration {
   paymentStatus    String         @default("PENDING") // PENDING, PAID, FAILED, REFUNDED
   amountPaid       Decimal        @db.Decimal(10, 2)
   athleteBirthDate DateTime?
-  athleteGender    String?        // MASCULINO, FEMININO
+  athleteGender    String?        // MASCULINO, FEMININO, OUTROS
   receiptCode      String?        @unique
   metadata         Json?          // dados customizados (tamanho da camiseta, etc.)
   deletedAt        DateTime?
