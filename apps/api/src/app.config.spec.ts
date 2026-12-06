@@ -32,4 +32,3 @@ describe('App Configuration (configureApp)', () => {
     expect(filterArg).toBeInstanceOf(HttpExceptionFilter);
   });
 });
-

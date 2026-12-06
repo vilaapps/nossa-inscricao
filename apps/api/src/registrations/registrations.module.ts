@@ -5,6 +5,7 @@ import { RegistrationsController } from './registrations.controller';
 import { RegistrationsService } from './registrations.service';
 import { ReceiptService } from './receipt.service';
 import { VerificationController } from './verification.controller';
+import { AsaasTokenizerService } from './asaas-tokenizer.service';
 
 @Module({
   imports: [
@@ -13,7 +14,7 @@ import { VerificationController } from './verification.controller';
     }),
   ],
   controllers: [RegistrationsController, VerificationController],
-  providers: [RegistrationsService, ReceiptService],
+  providers: [RegistrationsService, ReceiptService, AsaasTokenizerService],
   exports: [RegistrationsService, ReceiptService],
 })
 export class RegistrationsModule {}

@@ -177,7 +177,7 @@ export async function processRegistration(job: Job<RegistrationJobData>): Promis
             batchName: batch.name,
             shirtSize: event.hasKit ? rawShirtSize : null,
             amountPaid: 0,
-            verificationUrl: `https://syncflow.com/verificar/${receiptCode}`,
+            verificationUrl: `${process.env.WEB_URL || 'https://nossainscricao.com.br'}/verificar/${receiptCode}`,
             issuedAt: new Date(),
           });
           attachments = [
@@ -239,23 +239,11 @@ export async function processRegistration(job: Job<RegistrationJobData>): Promis
         customerCpf: metadataObj.cpf || '',
       };
 
-      if (method === 'CREDIT_CARD' && metadataObj.cardDetails) {
-        const card = metadataObj.cardDetails;
-        paymentJobData.creditCard = {
-          holderName: card.holderName,
-          number: card.number,
-          expiryMonth: card.expiryMonth,
-          expiryYear: card.expiryYear,
-          ccv: card.ccv,
-        };
-        paymentJobData.creditCardHolderInfo = {
-          name: card.holderName,
-          email: registration.user.email,
-          cpfCnpj: card.holderCpf || metadataObj.cpf || '',
-          postalCode: card.holderZipCode || '',
-          phone: metadataObj.phone || '21999999999',
-          addressNumber: 'S/N',
-        };
+      if (method === 'CREDIT_CARD' && metadataObj.creditCardToken) {
+        paymentJobData.asaasCustomerId = metadataObj.asaasCustomerId;
+        paymentJobData.creditCardToken = metadataObj.creditCardToken;
+        paymentJobData.creditCardBrand = metadataObj.creditCardBrand || null;
+        paymentJobData.creditCardLast4 = metadataObj.creditCardLast4 || null;
       }
 
       await paymentQueue.add('process-payment', paymentJobData);

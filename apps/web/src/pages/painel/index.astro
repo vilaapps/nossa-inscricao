@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { PrismaClient } from '@prisma/client';
+import { generatePixQrDataUrl } from '@syncflow/shared';
+import { prisma } from '../../lib/server/prisma';
 
 // Obter sessao do Clerk
 const auth = Astro.locals.auth();
@@ -10,11 +11,13 @@ if (!userId) {
   return Astro.redirect('/');
 }
 
-const prisma = new PrismaClient();
-
 // Buscar as inscricoes do usuario logado
 const registrations = await prisma.registration.findMany({
-  where: { userId },
+  where: {
+    userId,
+    deletedAt: null,
+    event: { deletedAt: null },
+  },
   include: {
     event: true,
     category: true,
@@ -23,8 +26,6 @@ const registrations = await prisma.registration.findMany({
   },
   orderBy: { createdAt: 'desc' },
 });
-
-await prisma.$disconnect();
 
 // Formatador de data
 const formatDate = (date: Date) => {
@@ -127,6 +128,19 @@ const cancelledRegistrations = registrations.filter(r =>
 const pastRegistrations = registrations.filter(r => 
   new Date(r.event.date) <= now
 );
+
+const pixQrMap = new Map<string, string>();
+for (const reg of activeRegistrations) {
+  const isPending = reg.status === 'PENDING' || reg.status === 'QUEUED';
+  const pixCode = reg.payment?.pixQrCode;
+  if (isPending && pixCode) {
+    try {
+      pixQrMap.set(reg.id, await generatePixQrDataUrl(pixCode));
+    } catch {
+      // Fallback: mantém apenas o Copia e Cola sem vazar payload a terceiros
+    }
+  }
+}
 ---
 
 <BaseLayout title="Minhas Inscrições — Painel do Participante">
@@ -164,6 +178,7 @@ const pastRegistrations = registrations.filter(r =>
             const statusConfig = getStatusClasses(reg.status, reg.paymentStatus, 'ACTIVE', Number(reg.amountPaid));
             const isPending = reg.status === 'PENDING' || reg.status === 'QUEUED';
             const pixCode = reg.payment?.pixQrCode;
+            const pixQrDataUrl = pixQrMap.get(reg.id);
 
             return (
               <div class="bg-surface-alt border border-ink-muted/20 p-6 md:p-8 flex flex-col justify-between relative group shadow-sm">
@@ -217,13 +232,15 @@ const pastRegistrations = registrations.filter(r =>
                         <span class="text-ink-muted">Gateway: Asaas</span>
                       </div>
                       
-                      <div class="w-40 h-40 mx-auto bg-white p-2.5 border border-ink-muted/20 shadow-sm">
-                        <img
-                          src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(pixCode)}`}
-                          alt="QR Code PIX para pagamento"
-                          class="w-full h-full object-contain"
-                        />
-                      </div>
+                      {pixQrDataUrl && (
+                        <div class="w-40 h-40 mx-auto bg-white p-2.5 border border-ink-muted/20 shadow-sm">
+                          <img
+                            src={pixQrDataUrl}
+                            alt="QR Code PIX para pagamento"
+                            class="w-full h-full object-contain"
+                          />
+                        </div>
+                      )}
 
                       <div class="space-y-1.5 w-full min-w-0">
                         <span class="text-xs text-ink-muted uppercase font-semibold">PIX Copia e Cola</span>

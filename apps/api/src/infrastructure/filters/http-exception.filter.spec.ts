@@ -11,14 +11,19 @@ describe('HttpExceptionFilter', () => {
   beforeEach(() => {
     filter = new HttpExceptionFilter();
     warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    errorSpy = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => {});
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  function createMockHost(reqPartial: Partial<Request> = {}, resPartial: Partial<Response> = {}): ArgumentsHost {
+  function createMockHost(
+    reqPartial: Partial<Request> = {},
+    resPartial: Partial<Response> = {},
+  ): ArgumentsHost {
     const mockJson = jest.fn();
     const mockStatus = jest.fn().mockReturnValue({ json: mockJson });
 
@@ -62,7 +67,10 @@ describe('HttpExceptionFilter', () => {
 
   it('should handle HttpException with string response', () => {
     const host = createMockHost();
-    const exception = new HttpException('Forbidden resource', HttpStatus.FORBIDDEN);
+    const exception = new HttpException(
+      'Forbidden resource',
+      HttpStatus.FORBIDDEN,
+    );
 
     filter.catch(exception, host);
 
@@ -71,19 +79,27 @@ describe('HttpExceptionFilter', () => {
     );
   });
 
-  it('should handle generic Error as 500 and log error with stack trace', () => {
-    const host = createMockHost({ headers: { referer: 'https://nossainscricao.com.br/evento' } });
-    const exception = new Error('Database connection failed');
+  it('should handle generic Error as 500, log internal message, but mask client JSON response', () => {
+    const mockJson = jest.fn();
+    const host = createMockHost(
+      { headers: { referer: 'https://nossainscricao.com.br/evento' } },
+      { status: jest.fn().mockReturnValue({ json: mockJson }) } as any,
+    );
+    const exception = new Error(
+      'Database connection failed at db.internal:5432',
+    );
 
     filter.catch(exception, host);
 
     expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('[POST] /api/registrations -> Status: 500'),
+      expect.stringContaining('Database connection failed at db.internal:5432'),
       expect.any(String),
     );
-    expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Database connection failed'),
-      expect.any(String),
+    expect(mockJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCode: 500,
+        message: 'Internal server error',
+      }),
     );
   });
 

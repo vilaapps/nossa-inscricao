@@ -87,7 +87,7 @@ export async function processWebhook(job: Job<WebhookJobData>): Promise<void> {
           batchName: dbPayment.registration.batch?.name || 'Lote Oficial',
           shirtSize: dbPayment.registration.event.hasKit ? rawShirtSize : null,
           amountPaid: Number(dbPayment.amount || 0),
-          verificationUrl: `https://syncflow.com/verificar/${receiptCode}`,
+          verificationUrl: `${process.env.WEB_URL || 'https://nossainscricao.com.br'}/verificar/${receiptCode}`,
           issuedAt: new Date(),
         });
         attachments = [

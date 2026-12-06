@@ -1,73 +1,80 @@
+const GOOGLE_MAPS_HOSTS = new Set([
+  'www.google.com',
+  'google.com',
+  'maps.google.com',
+  'www.google.com.br',
+  'google.com.br',
+  'maps.google.com.br',
+]);
+
+function extractIframeSrcOrRaw(input: string): string | null {
+  const iframeMatch = input.match(/<iframe\b[^>]*\bsrc=["']([^"']+)["']/i);
+  if (iframeMatch && iframeMatch[1]) {
+    return iframeMatch[1].trim();
+  }
+  if (input.startsWith('<')) {
+    return null;
+  }
+  return input;
+}
+
 /**
- * Sanitiza e extrai URL de embed do Google Maps.
- * Aceita:
- * - Tag <iframe> completa (<iframe src="https://www.google.com/maps/embed?..." ...></iframe>)
- * - URL direta de embed (https://www.google.com/maps/embed?...)
- * - URLs de mapas (https://maps.google.com/..., https://www.google.com/maps/...)
- * Retorna a URL limpa para uso em <iframe src="..."> ou null se vazio/inválido.
+ * Sanitiza e extrai URL de embed do Google Maps com allowlist estrita de domínio HTTPS.
+ * Bloqueia esquemas javascript:, data: e domínios arbitrários de phishing.
  */
 export function sanitizeGoogleMapsEmbedUrl(input: string | null | undefined): string | null {
   if (!input) return null;
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  // Se o usuário colou uma tag <iframe> (completa ou parcial contendo src)
-  const iframeMatch = trimmed.match(/<iframe\b[^>]*\bsrc=["']([^"']+)["']/i);
-  if (iframeMatch && iframeMatch[1]) {
-    const extracted = iframeMatch[1].trim();
-    if (extracted.startsWith('//')) {
-      return `https:${extracted}`;
-    }
-    return extracted;
+  let candidate = extractIframeSrcOrRaw(trimmed);
+  if (!candidate) return null;
+
+  if (candidate.startsWith('//')) {
+    candidate = `https:${candidate}`;
+  } else if (candidate.startsWith('http://')) {
+    candidate = `https://${candidate.slice('http://'.length)}`;
   }
 
-  // Se for uma tag HTML sem src válido ou string truncada de HTML
-  if (trimmed.startsWith('<')) {
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:') {
+      return null;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    if (!GOOGLE_MAPS_HOSTS.has(host)) {
+      return null;
+    }
+
+    const isMapsHost = host.startsWith('maps.');
+    const isMapsPath = parsed.pathname === '/maps' || parsed.pathname.startsWith('/maps/');
+    if (!isMapsHost && !isMapsPath) {
+      return null;
+    }
+
+    return parsed.toString();
+  } catch {
     return null;
   }
-
-  // Se já for uma URL (http/https ou protocol-relative)
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    return trimmed;
-  }
-  if (trimmed.startsWith('//')) {
-    return `https:${trimmed}`;
-  }
-
-  return null;
 }
 
 /**
- * Sanitiza e extrai URL de embed do YouTube.
- * Aceita:
- * - Tag <iframe> completa (<iframe src="https://www.youtube.com/embed/..." ...></iframe>)
- * - URL de embed direta (https://www.youtube.com/embed/VIDEO_ID)
- * - URL padrão de watch (https://www.youtube.com/watch?v=VIDEO_ID)
- * - URL curta de compartilhamento (https://youtu.be/VIDEO_ID)
- * - URL de shorts (https://www.youtube.com/shorts/VIDEO_ID)
- * Retorna sempre 'https://www.youtube.com/embed/{VIDEO_ID}' quando um ID é identificado,
- * ou a URL sanitizada se válida, ou null se vazio/inválido.
+ * Sanitiza e extrai URL de embed de vídeo permitindo exclusivamente YouTube e Vimeo Player em HTTPS.
+ * Bloqueia javascript:, data: e páginas arbitrárias externas.
  */
 export function sanitizeYouTubeEmbedUrl(input: string | null | undefined): string | null {
   if (!input) return null;
-  let target = input.trim();
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  let target = extractIframeSrcOrRaw(trimmed);
   if (!target) return null;
 
-  // Se o usuário colou a tag <iframe> inteira ou parcial
-  const iframeMatch = target.match(/<iframe\b[^>]*\bsrc=["']([^"']+)["']/i);
-  if (iframeMatch && iframeMatch[1]) {
-    target = iframeMatch[1].trim();
-  } else if (target.startsWith('<')) {
-    // Tag HTML sem src detectado
-    return null;
-  }
-
-  // Se for protocol-relative
   if (target.startsWith('//')) {
     target = `https:${target}`;
   }
 
-  // Extrair ID do YouTube (11 caracteres alfanuméricos, hífen ou underline)
   const embedMatch = target.match(/youtube(?:-nocookie)?\.com\/embed\/([a-zA-Z0-9_-]{11})/i);
   if (embedMatch && embedMatch[1]) {
     return `https://www.youtube.com/embed/${embedMatch[1]}`;
@@ -88,10 +95,62 @@ export function sanitizeYouTubeEmbedUrl(input: string | null | undefined): strin
     return `https://www.youtube.com/embed/${shortsMatch[1]}`;
   }
 
-  // Se for uma URL http/https genérica de vídeo
-  if (target.startsWith('http://') || target.startsWith('https://')) {
-    return target;
+  try {
+    const parsed = new URL(target);
+    if (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.toLowerCase() === 'player.vimeo.com' &&
+      /^\/video\/\d+$/.test(parsed.pathname)
+    ) {
+      return `https://player.vimeo.com${parsed.pathname}`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Valida URLs de mídia/documentos (bannerUrl, logoUrl, contractPdf) permitindo apenas HTTPS
+ * no domínio do Supabase Storage (ou host confiável configurado) e bloqueando arquivos .svg.
+ */
+export function sanitizeStorageAssetUrl(
+  input: string | null | undefined,
+  trustedBaseUrl?: string | null,
+): string | null {
+  if (!input) return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  let customTrustedHost: string | null = null;
+  if (trustedBaseUrl) {
+    try {
+      customTrustedHost = new URL(trustedBaseUrl).hostname.toLowerCase();
+    } catch {
+      customTrustedHost = null;
+    }
   }
 
-  return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') {
+      return null;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const isSupabaseHost = host.endsWith('.supabase.co') || host.endsWith('.supabase.in');
+    const isTrustedCustomHost = customTrustedHost !== null && host === customTrustedHost;
+
+    if (!isSupabaseHost && !isTrustedCustomHost) {
+      return null;
+    }
+
+    if (/\.svg$/i.test(parsed.pathname)) {
+      return null;
+    }
+
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }

@@ -1,96 +1,146 @@
 import type { APIRoute } from 'astro';
-import { PrismaClient } from '@prisma/client';
-import { validateEventPayload, normalizeEventPayload, validateBatchPlan, sanitizeGoogleMapsEmbedUrl, sanitizeYouTubeEmbedUrl } from '@syncflow/shared';
+import {
+  validateEventPayload,
+  normalizeEventPayload,
+  validateBatchPlan,
+  sanitizeGoogleMapsEmbedUrl,
+  sanitizeYouTubeEmbedUrl,
+  sanitizeStorageAssetUrl,
+} from '@syncflow/shared';
+import { prisma } from '../../lib/server/prisma';
+import {
+  getOrSyncAuthenticatedUser,
+  jsonResponse,
+} from '../../lib/server/auth-guard';
 
 export const POST: APIRoute = async ({ request, locals }) => {
-  const auth = locals.auth();
-  const userId = auth.userId;
+  const user = await getOrSyncAuthenticatedUser(locals);
 
-  if (!userId) {
-    return new Response(JSON.stringify({ message: 'Usuário não autenticado.' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json' },
-    });
+  if (!user) {
+    return jsonResponse({ message: 'Usuário não autenticado.' }, 401);
   }
 
-  const prisma = new PrismaClient();
+  if (user.role !== 'ORGANIZER' && user.role !== 'ADMIN') {
+    return jsonResponse(
+      { message: 'Acesso negado. Apenas organizadores aprovados podem criar eventos.' },
+      403,
+    );
+  }
+
+  const isAdmin = user.role === 'ADMIN';
+  const tenantId = user.tenantId || (isAdmin ? 'tenant-platform' : null);
+
+  if (!tenantId) {
+    return jsonResponse(
+      { message: 'Sua conta de organizador não possui uma organização vinculada.' },
+      403,
+    );
+  }
 
   try {
-    // Validar role do organizador/admin no banco
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-    });
+    const body = await request.json();
+    const {
+      title,
+      description,
+      date,
+      availableSlots,
+      eventType,
+      location,
+      locationUrl,
+      bannerUrl,
+      logoUrl,
+      trailerUrl,
+      categories,
+      batches,
+      contractText,
+      contractPdf,
+      hasKit,
+      kitSizes,
+      adminFeeRate,
+      registrationOpensAt,
+    } = body || {};
 
-    if (!user || (user.role !== 'ORGANIZER' && user.role !== 'ADMIN')) {
-      return new Response(JSON.stringify({ message: 'Acesso negado. Apenas organizadores podem criar eventos.' }), {
-        status: 403,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    // Regra de Negócio (#11): Override de taxa administrativa é exclusivo para ADMIN
+    if (
+      !isAdmin &&
+      adminFeeRate !== undefined &&
+      adminFeeRate !== null &&
+      String(adminFeeRate).trim() !== ''
+    ) {
+      return jsonResponse(
+        {
+          message:
+            'Apenas administradores da plataforma podem alterar ou isentar a taxa administrativa.',
+        },
+        403,
+      );
     }
 
-    const tenantId = user.tenantId || 'tenant-1';
-    const body = await request.json();
-    
-    const { title, description, date, availableSlots, eventType, location, locationUrl, bannerUrl, logoUrl, trailerUrl, categories, batches, contractText, contractPdf, hasKit, kitSizes, adminFeeRate, registrationOpensAt } = body;
+    const effectiveAdminFeeInput = isAdmin ? adminFeeRate : null;
 
-    // Validação com regras compartilhadas de evento
     const validation = validateEventPayload({
       name: title,
       date,
       registrationOpensAt,
       hasKit,
       kitSizes,
-      adminFeeRate,
+      adminFeeRate: effectiveAdminFeeInput,
     });
 
     if (!validation.valid) {
-      return new Response(JSON.stringify({ message: validation.errors.join(' ') }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return jsonResponse({ message: validation.errors.join(' ') }, 400);
     }
 
     const normalized = normalizeEventPayload({
       description,
       hasKit,
       kitSizes,
-      adminFeeRate,
+      adminFeeRate: effectiveAdminFeeInput,
     });
 
-    // Validações básicas
     if (!title || !date || !availableSlots) {
-      return new Response(JSON.stringify({ message: 'Título, data e limite de vagas são obrigatórios.' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return jsonResponse(
+        { message: 'Título, data e limite de vagas são obrigatórios.' },
+        400,
+      );
     }
 
-    if (!categories || categories.length === 0) {
-      return new Response(JSON.stringify({ message: 'O evento precisa ter pelo menos uma categoria cadastrada.' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (!categories || !Array.isArray(categories) || categories.length === 0) {
+      return jsonResponse(
+        { message: 'O evento precisa ter pelo menos uma categoria cadastrada.' },
+        400,
+      );
     }
 
-    const totalCategorySlots = categories.reduce((sum: number, cat: any) => sum + Number(cat.slots || cat.totalSlots || 0), 0);
+    const totalCategorySlots = categories.reduce(
+      (sum: number, cat: any) =>
+        sum + Number(cat.slots || cat.totalSlots || 0),
+      0,
+    );
     if (totalCategorySlots > Number(availableSlots)) {
-      return new Response(JSON.stringify({ message: `A soma das vagas das categorias (${totalCategorySlots}) não pode ultrapassar o limite geral do evento (${availableSlots}).` }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return jsonResponse(
+        {
+          message: `A soma das vagas das categorias (${totalCategorySlots}) não pode ultrapassar o limite geral do evento (${availableSlots}).`,
+        },
+        400,
+      );
     }
 
-    // Validar plano de lotes para cada categoria
     for (const cat of categories) {
-      const catBatches = cat.batches && cat.batches.length > 0 ? cat.batches : batches;
+      const catBatches =
+        cat.batches && cat.batches.length > 0 ? cat.batches : batches;
       if (!catBatches || catBatches.length === 0) {
-        return new Response(JSON.stringify({ message: `A categoria "${cat.name}" precisa ter pelo menos um lote ativo de inscrição.` }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return jsonResponse(
+          {
+            message: `A categoria "${cat.name}" precisa ter pelo menos um lote ativo de inscrição.`,
+          },
+          400,
+        );
       }
 
-      const categoryTotalSlots = Number(cat.slots || cat.totalSlots || availableSlots);
+      const categoryTotalSlots = Number(
+        cat.slots || cat.totalSlots || availableSlots,
+      );
       const batchPlanResult = validateBatchPlan(
         catBatches.map((b: any, index: number) => ({
           name: b.name,
@@ -99,7 +149,12 @@ export const POST: APIRoute = async ({ request, locals }) => {
           price: Number(b.price || 0),
           startDate: b.startDate,
           endDate: b.endDate,
-          maxQuantity: b.maxQuantity !== undefined && b.maxQuantity !== null && b.maxQuantity !== '' ? Number(b.maxQuantity) : null,
+          maxQuantity:
+            b.maxQuantity !== undefined &&
+            b.maxQuantity !== null &&
+            b.maxQuantity !== ''
+              ? Number(b.maxQuantity)
+              : null,
         })),
         {
           name: cat.name,
@@ -112,42 +167,61 @@ export const POST: APIRoute = async ({ request, locals }) => {
       );
 
       if (!batchPlanResult.valid) {
-        return new Response(JSON.stringify({ message: `Categoria "${cat.name}": ${batchPlanResult.errors.join(' ')}` }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return jsonResponse(
+          {
+            message: `Categoria "${cat.name}": ${batchPlanResult.errors.join(' ')}`,
+          },
+          400,
+        );
       }
     }
 
-    // Gerar slug a partir do título de forma limpa
-    const slug = title
+    const trustedStorageBase = process.env.PUBLIC_SUPABASE_URL || null;
+    const safeBannerUrl = sanitizeStorageAssetUrl(bannerUrl, trustedStorageBase);
+    const safeLogoUrl = sanitizeStorageAssetUrl(logoUrl, trustedStorageBase);
+    const safeContractPdf = sanitizeStorageAssetUrl(
+      contractPdf,
+      trustedStorageBase,
+    );
+
+    if (contractPdf && !safeContractPdf) {
+      return jsonResponse(
+        { message: 'URL do arquivo PDF de regulamento inválida ou não confiável.' },
+        400,
+      );
+    }
+
+    const slug = String(title)
       .toLowerCase()
       .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '') // Remove acentos
+      .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)+/g, '');
 
-    // Verificar se slug já existe para evitar colisão
     const existingEvent = await prisma.event.findUnique({
       where: { slug },
     });
 
     if (existingEvent) {
-      return new Response(JSON.stringify({ message: 'Já existe um evento cadastrado com esse título ou slug semelhante.' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return jsonResponse(
+        {
+          message:
+            'Já existe um evento cadastrado com esse título ou slug semelhante.',
+        },
+        400,
+      );
     }
 
-    // Criar o evento, categorias e lotes em transação
     const newEvent = await prisma.$transaction(async (tx) => {
       const createdEvent = await tx.event.create({
         data: {
-          title,
+          title: String(title).trim(),
           slug,
           description: normalized.description,
           date: new Date(date),
-          registrationOpensAt: registrationOpensAt ? new Date(registrationOpensAt) : null,
+          registrationOpensAt: registrationOpensAt
+            ? new Date(registrationOpensAt)
+            : null,
           availableSlots: Number(availableSlots),
           eventType: eventType || 'CORRIDA',
           hasKit: normalized.hasKit,
@@ -155,18 +229,20 @@ export const POST: APIRoute = async ({ request, locals }) => {
           adminFeeRate: normalized.adminFeeRate,
           location: location || null,
           locationUrl: sanitizeGoogleMapsEmbedUrl(locationUrl),
-          bannerUrl: bannerUrl || null,
-          logoUrl: logoUrl || null,
+          bannerUrl: safeBannerUrl,
+          logoUrl: safeLogoUrl,
           trailerUrl: sanitizeYouTubeEmbedUrl(trailerUrl),
           status: 'DRAFT',
           tenantId,
           contractText: contractText || null,
-          contractPdf: contractPdf || null,
+          contractPdf: safeContractPdf,
         },
       });
 
       for (const cat of categories) {
-        const catTotalSlots = Number(cat.slots || cat.totalSlots || availableSlots);
+        const catTotalSlots = Number(
+          cat.slots || cat.totalSlots || availableSlots,
+        );
         const createdCategory = await tx.category.create({
           data: {
             eventId: createdEvent.id,
@@ -181,7 +257,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
           },
         });
 
-        const catBatches = cat.batches && cat.batches.length > 0 ? cat.batches : batches;
+        const catBatches =
+          cat.batches && cat.batches.length > 0 ? cat.batches : batches;
         for (let i = 0; i < catBatches.length; i++) {
           const bat = catBatches[i];
           await tx.batch.create({
@@ -192,10 +269,16 @@ export const POST: APIRoute = async ({ request, locals }) => {
               name: bat.name,
               price: bat.price.toString(),
               type: bat.type || 'DATE',
-              position: bat.position !== undefined ? Number(bat.position) : i + 1,
+              position:
+                bat.position !== undefined ? Number(bat.position) : i + 1,
               startDate: bat.startDate ? new Date(bat.startDate) : null,
               endDate: bat.endDate ? new Date(bat.endDate) : null,
-              maxQuantity: bat.maxQuantity !== undefined && bat.maxQuantity !== null && bat.maxQuantity !== '' ? Number(bat.maxQuantity) : null,
+              maxQuantity:
+                bat.maxQuantity !== undefined &&
+                bat.maxQuantity !== null &&
+                bat.maxQuantity !== ''
+                  ? Number(bat.maxQuantity)
+                  : null,
               soldQuantity: 0,
               active: i === 0,
             },
@@ -206,42 +289,12 @@ export const POST: APIRoute = async ({ request, locals }) => {
       return createdEvent;
     });
 
-    return new Response(JSON.stringify({ success: true, eventId: newEvent.id }), {
-      status: 201,
-      headers: { 'Content-Type': 'application/json' },
-    });
-
+    return jsonResponse({ success: true, eventId: newEvent.id }, 201);
   } catch (err: any) {
-    console.error('Erro na rota:', err);
-    
-    // Tenta salvar o log de forma segura
-    try {
-      const errorData = JSON.parse(JSON.stringify(err, Object.getOwnPropertyNames(err)));
-      // Garante que prisma está instanciado no escopo
-      if (typeof prisma !== 'undefined') {
-        await prisma.systemLog.create({
-          data: {
-            source: 'BACKEND',
-            errorData: errorData,
-          }
-        });
-      }
-    } catch (logErr) {
-      console.error('Erro ao salvar log no banco:', logErr);
-    }
-    
-    // Filtro de segurança para não expor detalhes de banco ao cliente
-    const isPrismaError = err.clientVersion || err.code || err.meta;
-    const isSupabaseError = err.__isStorageError || err.status === 400 || err.status === 403;
-    const clientMessage = (isPrismaError || isSupabaseError) 
-      ? 'Ocorreu um erro interno no servidor ao processar sua requisição.' 
-      : (err.message || 'Erro interno do servidor.');
-
-    return new Response(JSON.stringify({ message: clientMessage }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  } finally {
-    await prisma.$disconnect();
+    console.error('Erro na rota POST /api/eventos:', err);
+    return jsonResponse(
+      { message: 'Ocorreu um erro interno ao processar a criação do evento.' },
+      500,
+    );
   }
 };

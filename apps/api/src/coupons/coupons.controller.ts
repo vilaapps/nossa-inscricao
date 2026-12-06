@@ -2,6 +2,7 @@ import { Controller, Post, Body, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { CouponsService, ValidatedCouponResult } from './coupons.service';
 import { ValidateCouponDto } from './dto/validate-coupon.dto';
+import { RateLimit } from '../infrastructure/security/rate-limit.guard';
 
 @ApiTags('Cupons')
 @Controller('coupons')
@@ -9,6 +10,7 @@ export class CouponsController {
   constructor(private readonly couponsService: CouponsService) {}
 
   @Post('validate')
+  @RateLimit(15, 60_000)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Valida um cupom de desconto para um evento' })
   @ApiResponse({

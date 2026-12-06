@@ -4,54 +4,32 @@ import { Logger } from '@nestjs/common';
 const corsLogger = new Logger('CORS');
 
 /**
- * Avalia se a origem recebida na requisição HTTP é permitida pela política de CORS.
+ * Avalia se a origem recebida na requisição HTTP é permitida pela política estrita de CORS.
+ * Em produção, bloqueia *.vercel.app genéricos de terceiros, localhost e conexões HTTP sem TLS.
  */
 export function isOriginAllowed(
   origin: string | undefined,
   allowedOrigins: string[] = [],
   nodeEnv: string = process.env.NODE_ENV || 'development',
 ): boolean {
-  // 1. Requisições sem origin (mobile nativo, curl, server-to-server)
   if (!origin) {
     return true;
   }
 
-  // 2. Ambiente de desenvolvimento permite qualquer origem
-  if (nodeEnv === 'development') {
+  if (nodeEnv === 'development' || nodeEnv === 'test') {
     return true;
   }
 
-  // 3. Origens configuradas explicitamente em variáveis de ambiente (ex: WEB_URL)
   if (allowedOrigins.includes(origin)) {
     return true;
   }
 
-  // 4. Localhost e 127.0.0.1 em qualquer porta
-  if (
-    /^http:\/\/localhost(:\d+)?$/.test(origin) ||
-    /^http:\/\/127\.0\.0\.1(:\d+)?$/.test(origin)
-  ) {
-    return true;
-  }
-
-  // 5. Preview deployments e subdomínios da Vercel (*.vercel.app)
-  if (origin.endsWith('.vercel.app') || /\.vercel\.app$/.test(origin)) {
-    return true;
-  }
-
-  // 6. Domínio oficial de produção (com e sem www, http ou https) e subdomínios
-  const isProductionDomain =
+  const isOfficialHttpsDomain =
     origin === 'https://nossainscricao.com.br' ||
     origin === 'https://www.nossainscricao.com.br' ||
-    origin === 'http://nossainscricao.com.br' ||
-    origin === 'http://www.nossainscricao.com.br' ||
-    /\.nossainscricao\.com\.br$/.test(origin);
+    /^https:\/\/[a-z0-9-]+\.nossainscricao\.com\.br$/i.test(origin);
 
-  if (isProductionDomain) {
-    return true;
-  }
-
-  return false;
+  return isOfficialHttpsDomain;
 }
 
 /**
@@ -64,6 +42,18 @@ export function getCorsOptions(
   const allowedOrigins = webUrlEnv
     ? webUrlEnv.split(',').map((origin) => origin.trim())
     : ['http://localhost:4321'];
+
+  const allowedHeaders = [
+    'Content-Type',
+    'Authorization',
+    'X-Requested-With',
+    'Accept',
+    'Origin',
+  ];
+
+  if (nodeEnv === 'test') {
+    allowedHeaders.push('x-user-id');
+  }
 
   return {
     origin: (
@@ -83,14 +73,7 @@ export function getCorsOptions(
     },
     credentials: true,
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
-    allowedHeaders: [
-      'Content-Type',
-      'Authorization',
-      'X-Requested-With',
-      'Accept',
-      'Origin',
-      'x-user-id',
-    ],
+    allowedHeaders,
     optionsSuccessStatus: 204,
   };
 }

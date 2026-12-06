@@ -2,10 +2,9 @@ import { Job } from 'bullmq';
 import { prisma } from '../services/prisma.service';
 import { asaasService } from '../services/asaas.service';
 import { getQueue } from '../config/queues';
-import { QueueName } from '@syncflow/shared';
-import { PaymentJobData, EmailJobData } from '@syncflow/shared';
+import { QueueName, PaymentJobData, EmailJobData } from '@syncflow/shared';
 
-// Processador encarregado de criar clientes e emitir cobranças no Asaas
+// Processador encarregado de criar clientes e emitir cobranças no Asaas (PIX ou Token PCI-DSS)
 export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
   const {
     registrationId,
@@ -15,8 +14,10 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
     customerEmail,
     customerName,
     customerCpf,
-    creditCard,
-    creditCardHolderInfo,
+    asaasCustomerId: preResolvedCustomerId,
+    creditCardToken,
+    creditCardBrand,
+    creditCardLast4,
   } = job.data;
 
   // 1. Busca o Tenant no banco apenas para validar que ele existe
@@ -28,9 +29,11 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
     throw new Error(`Tenant ${tenantId} not found`);
   }
 
-  // 2. Busca ou cria o cliente no Asaas
-  let asaasCustomerId = await asaasService.findCustomer(customerCpf || '', customerEmail);
-  
+  // 2. Reutiliza customerId já resolvido na tokenização ou busca/cria no Asaas
+  let asaasCustomerId =
+    preResolvedCustomerId ||
+    (await asaasService.findCustomer(customerCpf || '', customerEmail));
+
   if (!asaasCustomerId) {
     asaasCustomerId = await asaasService.createCustomer({
       name: customerName,
@@ -52,15 +55,13 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
     value: amount,
     dueDate,
     externalReference: registrationId,
-    creditCard,
-    creditCardHolderInfo,
+    ...(creditCardToken ? { creditCardToken } : {}),
   });
 
   // 4. Fluxo específico de PIX (busca copia e cola do QRCode)
   if (method === 'PIX') {
     const pixDetails = await asaasService.getPixQrCode(asaasPayment.id);
 
-    // Salva detalhes do PIX no banco
     await prisma.payment.upsert({
       where: { registrationId },
       create: {
@@ -71,17 +72,20 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
         status: 'PENDING',
         method: 'PIX',
         pixQrCode: pixDetails.payload,
-        pixExpiration: pixDetails.expirationDate ? new Date(pixDetails.expirationDate) : null,
+        pixExpiration: pixDetails.expirationDate
+          ? new Date(pixDetails.expirationDate)
+          : null,
       },
       update: {
         gatewayPaymentId: asaasPayment.id,
         status: 'PENDING',
         pixQrCode: pixDetails.payload,
-        pixExpiration: pixDetails.expirationDate ? new Date(pixDetails.expirationDate) : null,
+        pixExpiration: pixDetails.expirationDate
+          ? new Date(pixDetails.expirationDate)
+          : null,
       },
     });
 
-    // Enfileira notificação de pagamento pendente com o copia e cola
     const emailQueue = getQueue(QueueName.EMAIL);
     const emailJobData: EmailJobData = {
       to: customerEmail,
@@ -95,11 +99,13 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
       },
     };
     await emailQueue.add('send-email', emailJobData);
-
   } else {
-    // 5. Fluxo específico de Cartão de Crédito
+    // 5. Fluxo específico de Cartão de Crédito via Token
     let status = 'PENDING';
-    if (asaasPayment.status === 'CONFIRMED' || asaasPayment.status === 'RECEIVED') {
+    if (
+      asaasPayment.status === 'CONFIRMED' ||
+      asaasPayment.status === 'RECEIVED'
+    ) {
       status = 'PAID';
     }
 
@@ -112,15 +118,18 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
         amount,
         status,
         method: 'CREDIT_CARD',
+        creditCardBrand: creditCardBrand ?? null,
+        creditCardLast4: creditCardLast4 ?? null,
       },
       update: {
         gatewayPaymentId: asaasPayment.id,
         status,
+        creditCardBrand: creditCardBrand ?? null,
+        creditCardLast4: creditCardLast4 ?? null,
       },
     });
 
     if (status === 'PAID') {
-      // Confirma inscrição imediatamente se o pagamento de cartão foi aprovado
       await prisma.registration.update({
         where: { id: registrationId },
         data: {

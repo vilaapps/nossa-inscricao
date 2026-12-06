@@ -17,16 +17,24 @@ export class WebhooksController {
   @Post('asaas')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Recebe notificações de eventos de cobrança do Asaas',
+    summary: 'Recebe notificações autenticadas de eventos de cobrança do Asaas',
   })
   @ApiResponse({
     status: 200,
-    description: 'Notificação recebida e enfileirada com sucesso',
+    description: 'Notificação autenticada e enfileirada com sucesso',
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Token de autenticação do webhook ausente ou inválido',
   })
   async handleAsaas(
-    @Body() body: any,
-    @Headers('asaas-signature') signature: string,
+    @Body() body: Record<string, unknown>,
+    @Headers('asaas-access-token') accessToken?: string,
+    @Headers('asaas-signature') legacySignature?: string,
   ) {
-    return this.webhooksService.handleAsaasWebhook(body, signature);
+    return this.webhooksService.handleAsaasWebhook(
+      body,
+      accessToken || legacySignature || '',
+    );
   }
 }

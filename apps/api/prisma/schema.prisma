@@ -9,31 +9,54 @@ generator client {
 }
 
 model Tenant {
-  id           String         @id
-  name         String
+  id             String         @id
+  name           String
   commissionRate Decimal        @default(10.00) @db.Decimal(5, 2)
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
-  users        User[]
-  events       Event[]
-  categories   Category[]
-  batches      Batch[]
-  coupons      Coupon[]
-  registrations Registration[]
-  payments     Payment[]
+  deletedAt      DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  users          User[]
+  events         Event[]
+  categories     Category[]
+  batches        Batch[]
+  coupons        Coupon[]
+  registrations  Registration[]
+  payments       Payment[]
+
+  @@index([deletedAt])
 }
 
 model User {
-  id            String         @id // Clerk User ID
-  email         String         @unique
-  name          String?
-  role          String         @default("PARTICIPANT") // ADMIN, ORGANIZER, PARTICIPANT
-  tenantId      String?        // Tenant associado (se for organizador)
-  tenant        Tenant?        @relation(fields: [tenantId], references: [id])
-  metadata      Json?
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
-  registrations Registration[]
+  id               String            @id // Clerk User ID
+  email            String            @unique
+  name             String?
+  role             String            @default("PARTICIPANT") // ADMIN, ORGANIZER, PARTICIPANT
+  tenantId         String?           // Tenant associado (se for organizador)
+  tenant           Tenant?           @relation(fields: [tenantId], references: [id])
+  metadata         Json?
+  deletedAt        DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  registrations    Registration[]
+  organizerRequest OrganizerRequest?
+
+  @@index([deletedAt])
+}
+
+model OrganizerRequest {
+  id               String    @id @default(uuid())
+  userId           String    @unique
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationName String
+  cpfCnpj          String
+  status           String    @default("PENDING") // PENDING, APPROVED, REJECTED
+  rejectionReason  String?
+  reviewedBy       String?
+  reviewedAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([status])
 }
 
 model Event {
@@ -61,10 +84,11 @@ model Event {
   logoUrl        String?        // URL da logomarca no Supabase Storage
   trailerUrl     String?        // Link do YouTube (trailer)
 
-  // Caso 1 — Rejeição e arquivamento
+  // Caso 1 — Rejeição, arquivamento e soft delete
   rejectionReason String?
   rejectedAt      DateTime?
   archivedAt      DateTime?
+  deletedAt       DateTime?
 
   // Novas configurações: Kit, Taxa e Abertura
   hasKit              Boolean   @default(false)
@@ -82,6 +106,7 @@ model Event {
   @@index([tenantId])
   @@index([status])
   @@index([eventType])
+  @@index([deletedAt])
 }
 
 model Category {
@@ -175,6 +200,7 @@ model Registration {
   athleteGender    String?        // MASCULINO, FEMININO
   receiptCode      String?        @unique
   metadata         Json?          // dados customizados (tamanho da camiseta, etc.)
+  deletedAt        DateTime?
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
   payment          Payment?
@@ -183,6 +209,7 @@ model Registration {
   @@index([eventId])
   @@index([userId])
   @@index([status])
+  @@index([deletedAt])
 }
 
 model Payment {

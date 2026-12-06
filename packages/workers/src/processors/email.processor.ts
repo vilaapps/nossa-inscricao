@@ -1,12 +1,16 @@
 import { Job } from 'bullmq';
 import { ResendService } from '../services/resend.service';
-import { EmailJobData } from '@syncflow/shared';
+import { EmailJobData, escapeHtml } from '@syncflow/shared';
 
-
-// Gera um template de e-mail HTML premium e responsivo
-export function buildHtmlTemplate(templateId: string, subject: string, variables: Record<string, string>): string {
-  const brandColor = '#0f172a'; // Slate-900
-  const accentColor = '#3b82f6'; // Blue-500
+// Gera um template de e-mail HTML premium e responsivo com todas as variáveis escapadas contra HTML Injection
+export function buildHtmlTemplate(
+  templateId: string,
+  subject: string,
+  variables: Record<string, string>,
+): string {
+  const brandColor = '#0f172a';
+  const accentColor = '#059669';
+  const safeSubject = escapeHtml(subject);
 
   const header = `
     <div style="background-color: ${brandColor}; padding: 32px; text-align: center; border-radius: 8px 8px 0 0;">
@@ -24,9 +28,9 @@ export function buildHtmlTemplate(templateId: string, subject: string, variables
   let content = '';
 
   if (templateId === 'PAYMENT_PENDING_PIX') {
-    const userName = variables.userName || 'Participante';
-    const pixQrCode = variables.pixQrCode || '';
-    const amount = variables.amount || '0.00';
+    const userName = escapeHtml(variables.userName || 'Participante');
+    const pixQrCode = escapeHtml(variables.pixQrCode || '');
+    const amount = escapeHtml(variables.amount || '0.00');
 
     content = `
       <div style="font-family: system-ui, -apple-system, sans-serif; color: #334155; line-height: 1.6; font-size: 16px;">
@@ -40,8 +44,8 @@ export function buildHtmlTemplate(templateId: string, subject: string, variables
       </div>
     `;
   } else if (templateId === 'REGISTRATION_CONFIRMED') {
-    const userName = variables.userName || 'Participante';
-    const eventName = variables.eventName || 'Evento';
+    const userName = escapeHtml(variables.userName || 'Participante');
+    const eventName = escapeHtml(variables.eventName || 'Evento');
     const isFree = variables.isFree === 'true';
 
     const statusMessage = isFree
@@ -54,13 +58,13 @@ export function buildHtmlTemplate(templateId: string, subject: string, variables
         <p>${statusMessage}</p>
         <p>Prepare-se para uma experiência incrível. Em anexo, enviamos o seu comprovante oficial de inscrição.</p>
         <div style="margin-top: 24px; text-align: center;">
-          <a href="#" style="background-color: ${accentColor}; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Ver Detalhes do Evento</a>
+          <a href="${escapeHtml(process.env.WEB_URL || 'https://nossainscricao.com.br')}/painel" style="background-color: ${accentColor}; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Ver Detalhes do Evento</a>
         </div>
       </div>
     `;
   } else if (templateId === 'REGISTRATION_EXPIRED') {
-    const userName = variables.userName || 'Participante';
-    const eventName = variables.eventName || 'Evento';
+    const userName = escapeHtml(variables.userName || 'Participante');
+    const eventName = escapeHtml(variables.eventName || 'Evento');
 
     content = `
       <div style="font-family: system-ui, -apple-system, sans-serif; color: #334155; line-height: 1.6; font-size: 16px;">
@@ -71,8 +75,8 @@ export function buildHtmlTemplate(templateId: string, subject: string, variables
       </div>
     `;
   } else if (templateId === 'REGISTRATION_REFUNDED') {
-    const userName = variables.userName || 'Participante';
-    const eventName = variables.eventName || 'Evento';
+    const userName = escapeHtml(variables.userName || 'Participante');
+    const eventName = escapeHtml(variables.eventName || 'Evento');
 
     content = `
       <div style="font-family: system-ui, -apple-system, sans-serif; color: #334155; line-height: 1.6; font-size: 16px;">
@@ -83,8 +87,8 @@ export function buildHtmlTemplate(templateId: string, subject: string, variables
       </div>
     `;
   } else if (templateId === 'REGISTRATION_BATCH_CLOSED') {
-    const userName = variables.userName || 'Participante';
-    const eventName = variables.eventName || 'Evento';
+    const userName = escapeHtml(variables.userName || 'Participante');
+    const eventName = escapeHtml(variables.eventName || 'Evento');
 
     content = `
       <div style="font-family: system-ui, -apple-system, sans-serif; color: #334155; line-height: 1.6; font-size: 16px;">
@@ -95,11 +99,13 @@ export function buildHtmlTemplate(templateId: string, subject: string, variables
       </div>
     `;
   } else {
-    // Fallback genérico
-    const userName = variables.userName || 'Participante';
+    const userName = escapeHtml(variables.userName || 'Participante');
     const fields = Object.entries(variables)
       .filter(([key]) => key !== 'userName')
-      .map(([key, val]) => `<p><strong>${key}:</strong> ${val}</p>`)
+      .map(
+        ([key, val]) =>
+          `<p><strong>${escapeHtml(key)}:</strong> ${escapeHtml(val)}</p>`,
+      )
       .join('');
 
     content = `
@@ -116,7 +122,7 @@ export function buildHtmlTemplate(templateId: string, subject: string, variables
     <html>
       <head>
         <meta charset="utf-8">
-        <title>${subject}</title>
+        <title>${safeSubject}</title>
       </head>
       <body style="background-color: #f1f5f9; padding: 24px; margin: 0;">
         <div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); border: 1px solid #e2e8f0;">
@@ -131,17 +137,20 @@ export function buildHtmlTemplate(templateId: string, subject: string, variables
   `;
 }
 
-// Processador encarregado de enviar e-mails reais usando o Resend Service
 export async function processEmail(job: Job<EmailJobData>): Promise<void> {
   const { to, subject, templateId, variables, attachments } = job.data;
-
-  // Constrói o HTML com base no template e variáveis
   const html = buildHtmlTemplate(templateId, subject, variables);
 
   const resendService = new ResendService();
-  // Envia via Resend
   if (attachments && attachments.length > 0) {
-    await resendService.sendEmail(to, subject, html, undefined, undefined, attachments);
+    await resendService.sendEmail(
+      to,
+      subject,
+      html,
+      undefined,
+      undefined,
+      attachments,
+    );
   } else {
     await resendService.sendEmail(to, subject, html);
   }

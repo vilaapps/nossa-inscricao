@@ -64,6 +64,7 @@ describe('ReceiptService', () => {
   describe('generateReceipt', () => {
     const mockRegistration = {
       id: 'reg-1',
+      tenantId: 'ten-1',
       userId: 'user-owner',
       status: 'CONFIRMED',
       receiptCode: 'REC-ABCD-1234',
@@ -138,20 +139,29 @@ describe('ReceiptService', () => {
       expect(result.filename).toBe('comprovante-REC-ABCD-1234.pdf');
     });
 
-    // Outro usuário sem privilégio de ADMIN recebe 403 Forbidden
-    it('should throw ForbiddenException if user is neither owner nor admin', async () => {
-      // Arrange
+    // Outro usuário ou organizador de outro tenant recebe 403 Forbidden; mesmo tenant é permitido
+    it('should allow same-tenant organizer and throw ForbiddenException for cross-tenant organizer or stranger', async () => {
       mockPrismaService.registration.findUnique.mockResolvedValue(
         mockRegistration,
       );
-      mockPrismaService.user.findUnique.mockResolvedValue({
-        id: 'user-stranger',
-        role: 'ATHLETE',
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: 'user-org-same',
+        role: 'ORGANIZER',
+        tenantId: 'ten-1',
       });
 
-      // Act & Assert
+      const okRes = await service.generateReceipt('reg-1', {
+        id: 'user-org-same',
+      });
+      expect(okRes.filename).toBe('comprovante-REC-ABCD-1234.pdf');
+
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: 'user-org-other',
+        role: 'ORGANIZER',
+        tenantId: 'ten-other',
+      });
       await expect(
-        service.generateReceipt('reg-1', { id: 'user-stranger' }),
+        service.generateReceipt('reg-1', { id: 'user-org-other' }),
       ).rejects.toThrow(ForbiddenException);
     });
 

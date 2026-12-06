@@ -3,7 +3,7 @@
 const url = new URL(Astro.request.url);
 const eventId = url.searchParams.get('id');
 const redirectUrl = eventId 
-  ? `/painel-organizador/eventos/editar?id=${eventId}` 
+  ? `/painel-organizador/eventos/editar?id=${encodeURIComponent(eventId)}` 
   : '/painel-organizador';
 return Astro.redirect(redirectUrl);
 ---

@@ -49,7 +49,10 @@ describe('Queues Config Manager', () => {
         connection: expect.any(Object),
         defaultJobOptions: {
           removeOnComplete: true,
-          removeOnFail: false,
+          removeOnFail: {
+            count: 50,
+            age: 86400,
+          },
         },
       })
     );

@@ -12,7 +12,9 @@ describe('LoggingMiddleware', () => {
     middleware = new LoggingMiddleware();
     logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    errorSpy = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => {});
   });
 
   afterEach(() => {
@@ -72,7 +74,9 @@ describe('LoggingMiddleware', () => {
       expect.stringContaining('[POST] /api/registrations -> 400'),
     );
     expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('[Origin: https://nossainscricao.com.br/checkout]'),
+      expect.stringContaining(
+        '[Origin: https://nossainscricao.com.br/checkout]',
+      ),
     );
   });
 

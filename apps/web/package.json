@@ -9,8 +9,10 @@
     "dev": "node --env-file=../../.env ../../node_modules/astro/bin/astro.mjs dev --port 4321",
     "dev:local": "node --env-file=../../.env.dev.local ../../node_modules/astro/bin/astro.mjs dev --port 4321",
     "prebuild": "npm run build --workspace=@syncflow/shared",
-    "build": "astro build",
+    "build": "XDG_CONFIG_HOME=/tmp ASTRO_TELEMETRY_DISABLED=1 astro build",
     "preview": "astro preview",
+    "lint": "XDG_CONFIG_HOME=/tmp ASTRO_TELEMETRY_DISABLED=1 astro check",
+    "test": "vitest run",
     "astro": "astro"
   },
   "dependencies": {

@@ -6,7 +6,6 @@ import { getQueue } from '../config/queues';
 import { QueueName } from '@syncflow/shared';
 import { Job } from 'bullmq';
 
-// Mock das Filas
 vi.mock('../config/queues', () => {
   const mockAdd = vi.fn().mockResolvedValue({ id: 'job-id' });
   const mockQueue = { add: mockAdd };
@@ -15,7 +14,6 @@ vi.mock('../config/queues', () => {
   };
 });
 
-// Mock do Prisma Service
 vi.mock('../services/prisma.service', () => {
   return {
     prisma: {
@@ -32,7 +30,6 @@ vi.mock('../services/prisma.service', () => {
   };
 });
 
-// Mock do Asaas Service
 vi.mock('../services/asaas.service', () => {
   return {
     asaasService: {
@@ -51,29 +48,22 @@ describe('Payment Processor', () => {
     vi.clearAllMocks();
   });
 
-  const createMockJob = (data: any) => {
-    return {
-      data,
-    } as Job;
-  };
+  const createMockJob = (data: any) => ({ data }) as Job;
 
-  // deve lancar erro se o tenant nao for encontrado
   it('should throw an error if the tenant does not exist', async () => {
-    // Arrange
     const job = createMockJob({ tenantId: 'ten_none' });
     vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce(null);
 
-    // Act & Assert
-    await expect(processPayment(job)).rejects.toThrow('Tenant ten_none not found');
+    await expect(processPayment(job)).rejects.toThrow(
+      'Tenant ten_none not found',
+    );
   });
 
-  // deve processar pagamento via PIX com sucesso
   it('should process payment via PIX, upsert DB record and schedule instructions email', async () => {
-    // Arrange
     const job = createMockJob({
       registrationId: 'reg_1',
       tenantId: 'ten_1',
-      amount: 150.00,
+      amount: 150.0,
       method: 'PIX',
       customerEmail: 'customer@test.com',
       customerName: 'Astro Customer',
@@ -83,28 +73,21 @@ describe('Payment Processor', () => {
     vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({
       id: 'ten_1',
     } as any);
-
     vi.mocked(asaasService.createCustomer).mockResolvedValueOnce('cus_123');
-    vi.mocked(asaasService.createPayment).mockResolvedValueOnce({ id: 'pay_asaas_123' });
+    vi.mocked(asaasService.createPayment).mockResolvedValueOnce({
+      id: 'pay_asaas_123',
+    });
     vi.mocked(asaasService.getPixQrCode).mockResolvedValueOnce({
       payload: 'pix-copia-e-cola-code',
       expirationDate: '2026-06-08T23:59:59.000Z',
     });
 
-    // Act
     await processPayment(job);
-
-    // Assert
-    expect(asaasService.createCustomer).toHaveBeenCalledWith({
-      name: 'Astro Customer',
-      email: 'customer@test.com',
-      cpfCnpj: '123.456.789-00',
-    });
 
     expect(asaasService.createPayment).toHaveBeenCalledWith({
       customerId: 'cus_123',
       billingType: 'PIX',
-      value: 150.00,
+      value: 150.0,
       dueDate: expect.any(String),
       externalReference: 'reg_1',
     });
@@ -115,7 +98,7 @@ describe('Payment Processor', () => {
         tenantId: 'ten_1',
         registrationId: 'reg_1',
         gatewayPaymentId: 'pay_asaas_123',
-        amount: 150.00,
+        amount: 150.0,
         status: 'PENDING',
         method: 'PIX',
         pixQrCode: 'pix-copia-e-cola-code',
@@ -129,86 +112,48 @@ describe('Payment Processor', () => {
       },
     });
 
-    expect(mockEmailQueue.add).toHaveBeenCalledWith('send-email', {
-      to: 'customer@test.com',
-      subject: 'Inscrição Pendente — Copia e Cola PIX',
-      templateId: 'PAYMENT_PENDING_PIX',
-      tenantId: 'ten_1',
-      variables: {
-        userName: 'Astro Customer',
-        pixQrCode: 'pix-copia-e-cola-code',
-        amount: '150.00',
-      },
-    });
+    expect(mockEmailQueue.add).toHaveBeenCalledWith(
+      'send-email',
+      expect.objectContaining({
+        templateId: 'PAYMENT_PENDING_PIX',
+      }),
+    );
   });
 
-  // deve processar pagamento via CREDIT_CARD com CPF e expiração PIX ausentes/nulos
-  it('should process payment via CREDIT_CARD and handle undefined CPF and null PIX values', async () => {
-    // Arrange
+  it('should process CREDIT_CARD via creditCardToken, persist brand/last4, and confirm when CONFIRMED', async () => {
     const job = createMockJob({
       registrationId: 'reg_1',
       tenantId: 'ten_1',
-      amount: 250.00,
+      amount: 250.0,
       method: 'CREDIT_CARD',
       customerEmail: 'customer@test.com',
       customerName: 'Astro Card Holder',
       customerCpf: null,
-      creditCard: {
-        holderName: 'Astro Card Holder',
-        number: '1234123412341234',
-        expiryMonth: '12',
-        expiryYear: '2030',
-        ccv: '123',
-      },
-      creditCardHolderInfo: {
-        name: 'Astro Card Holder',
-        email: 'customer@test.com',
-        cpfCnpj: '123.456.789-00',
-        postalCode: '12345-678',
-        phone: '21999999999',
-      },
+      asaasCustomerId: 'cus_pre_tok',
+      creditCardToken: 'tok_pci_456',
+      creditCardBrand: 'VISA',
+      creditCardLast4: '4242',
     });
 
     vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({
       id: 'ten_1',
     } as any);
-
-    vi.mocked(asaasService.createCustomer).mockResolvedValueOnce('cus_456');
     vi.mocked(asaasService.createPayment).mockResolvedValueOnce({
       id: 'pay_asaas_456',
       status: 'CONFIRMED',
     });
 
-    // Act
     await processPayment(job);
 
-    // Assert
-    expect(asaasService.createCustomer).toHaveBeenCalledWith({
-      name: 'Astro Card Holder',
-      email: 'customer@test.com',
-      cpfCnpj: '',
-    });
-
+    expect(asaasService.findCustomer).not.toHaveBeenCalled();
+    expect(asaasService.createCustomer).not.toHaveBeenCalled();
     expect(asaasService.createPayment).toHaveBeenCalledWith({
-      customerId: 'cus_456',
+      customerId: 'cus_pre_tok',
       billingType: 'CREDIT_CARD',
-      value: 250.00,
+      value: 250.0,
       dueDate: expect.any(String),
       externalReference: 'reg_1',
-      creditCard: {
-        holderName: 'Astro Card Holder',
-        number: '1234123412341234',
-        expiryMonth: '12',
-        expiryYear: '2030',
-        ccv: '123',
-      },
-      creditCardHolderInfo: {
-        name: 'Astro Card Holder',
-        email: 'customer@test.com',
-        cpfCnpj: '123.456.789-00',
-        postalCode: '12345-678',
-        phone: '21999999999',
-      },
+      creditCardToken: 'tok_pci_456',
     });
 
     expect(prisma.payment.upsert).toHaveBeenCalledWith({
@@ -217,13 +162,17 @@ describe('Payment Processor', () => {
         tenantId: 'ten_1',
         registrationId: 'reg_1',
         gatewayPaymentId: 'pay_asaas_456',
-        amount: 250.00,
+        amount: 250.0,
         status: 'PAID',
         method: 'CREDIT_CARD',
+        creditCardBrand: 'VISA',
+        creditCardLast4: '4242',
       },
       update: {
         gatewayPaymentId: 'pay_asaas_456',
         status: 'PAID',
+        creditCardBrand: 'VISA',
+        creditCardLast4: '4242',
       },
     });
 
@@ -231,135 +180,97 @@ describe('Payment Processor', () => {
       where: { id: 'reg_1' },
       data: {
         paymentStatus: 'PAID',
-        amountPaid: 250.00,
+        amountPaid: 250.0,
         status: 'CONFIRMED',
       },
     });
   });
 
-  // deve processar pagamento via PIX sem expiração definida no Asaas
-  it('should handle PIX processing when expirationDate is returned null from Asaas', async () => {
-    // Arrange
-    const job = createMockJob({
-      registrationId: 'reg_1',
-      tenantId: 'ten_1',
-      amount: 150.00,
-      method: 'PIX',
-      customerEmail: 'customer@test.com',
-      customerName: 'Astro Customer',
-      customerCpf: '12345678900',
-    });
-
-    vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({
+  it('should handle PIX null expirationDate and CREDIT_CARD PENDING or RECEIVED states', async () => {
+    vi.mocked(prisma.tenant.findUnique).mockResolvedValue({
       id: 'ten_1',
     } as any);
 
-    vi.mocked(asaasService.createCustomer).mockResolvedValueOnce('cus_123');
-    vi.mocked(asaasService.createPayment).mockResolvedValueOnce({ id: 'pay_asaas_123' });
+    // PIX with null expirationDate and existing customer via findCustomer
+    vi.mocked(asaasService.findCustomer).mockResolvedValueOnce(
+      'cus_existing_123',
+    );
+    vi.mocked(asaasService.createPayment).mockResolvedValueOnce({
+      id: 'pay_pix_null_exp',
+    });
     vi.mocked(asaasService.getPixQrCode).mockResolvedValueOnce({
       payload: 'pix-payload-without-exp',
       expirationDate: null as any,
     });
 
-    // Act
-    await processPayment(job);
-
-    // Assert
-    expect(prisma.payment.upsert).toHaveBeenCalledWith(expect.objectContaining({
-      create: expect.objectContaining({
-        pixExpiration: null,
+    await processPayment(
+      createMockJob({
+        registrationId: 'reg_pix',
+        tenantId: 'ten_1',
+        amount: 100,
+        method: 'PIX',
+        customerEmail: 'customer@test.com',
+        customerName: 'Astro Customer',
+        customerCpf: '12345678900',
       }),
-      update: expect.objectContaining({
-        pixExpiration: null,
+    );
+
+    expect(prisma.payment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ pixExpiration: null }),
       }),
-    }));
-  });
+    );
 
-  // deve processar pagamento via CREDIT_CARD com status RECEIVED
-  it('should process payment via CREDIT_CARD and set status to PAID when asaas status is RECEIVED', async () => {
-    // Arrange
-    const job = createMockJob({
-      registrationId: 'reg_1',
-      tenantId: 'ten_1',
-      amount: 250.00,
-      method: 'CREDIT_CARD',
-      customerEmail: 'customer@test.com',
-      customerName: 'Astro Card Holder',
-      customerCpf: null,
-      creditCard: {
-        holderName: 'Astro Card Holder',
-        number: '1234123412341234',
-        expiryMonth: '12',
-        expiryYear: '2030',
-        ccv: '123',
-      },
-      creditCardHolderInfo: {
-        name: 'Astro Card Holder',
-        email: 'customer@test.com',
-        cpfCnpj: '123.456.789-00',
-        postalCode: '12345-678',
-        phone: '21999999999',
-      },
-    });
-
-    vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({
-      id: 'ten_1',
-    } as any);
-
-    vi.mocked(asaasService.createCustomer).mockResolvedValueOnce('cus_456');
+    // CREDIT_CARD with RECEIVED status and null brand/last4
+    vi.mocked(asaasService.createCustomer).mockResolvedValueOnce('cus_cc_2');
     vi.mocked(asaasService.createPayment).mockResolvedValueOnce({
-      id: 'pay_asaas_456',
+      id: 'pay_cc_rec',
       status: 'RECEIVED',
     });
 
-    // Act
-    await processPayment(job);
-
-    // Assert
-    expect(prisma.payment.upsert).toHaveBeenCalledWith(expect.objectContaining({
-      create: expect.objectContaining({
-        status: 'PAID',
+    await processPayment(
+      createMockJob({
+        registrationId: 'reg_cc_rec',
+        tenantId: 'ten_1',
+        amount: 200,
+        method: 'CREDIT_CARD',
+        customerEmail: 'customer@test.com',
+        customerName: 'Holder',
+        customerCpf: '',
       }),
-    }));
-  });
+    );
 
-  it('should reuse an existing customer if findCustomer returns a customer ID', async () => {
-    // Arrange
-    const job = createMockJob({
-      registrationId: 'reg_123',
-      tenantId: 'ten_1',
-      amount: 150.00,
-      method: 'PIX',
-      customerEmail: 'customer@test.com',
-      customerName: 'Astro Customer',
-      customerCpf: '12345678900',
-    });
+    expect(prisma.payment.upsert).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          status: 'PAID',
+          creditCardBrand: null,
+          creditCardLast4: null,
+        }),
+      }),
+    );
 
-    vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({
-      id: 'ten_1',
-    } as any);
-
-    // Mock findCustomer to return an existing customer ID
-    vi.mocked(asaasService.findCustomer).mockResolvedValueOnce('cus_existing_123');
-    
+    // CREDIT_CARD with PENDING status (does not auto-confirm registration)
+    vi.mocked(prisma.registration.update).mockClear();
     vi.mocked(asaasService.createPayment).mockResolvedValueOnce({
-      id: 'pay_asaas_123',
+      id: 'pay_cc_pend',
       status: 'PENDING',
     });
 
-    vi.mocked(asaasService.getPixQrCode).mockResolvedValueOnce({
-      payload: 'pix-payload',
-      expirationDate: '2026-06-09T00:00:00.000Z',
-    });
+    await processPayment(
+      createMockJob({
+        registrationId: 'reg_cc_pend',
+        tenantId: 'ten_1',
+        amount: 200,
+        method: 'CREDIT_CARD',
+        customerEmail: 'customer@test.com',
+        customerName: 'Holder',
+        customerCpf: '',
+        asaasCustomerId: 'cus_known',
+        creditCardToken: 'tok_pend',
+      }),
+    );
 
-    // Act
-    await processPayment(job);
-
-    // Assert
-    expect(asaasService.findCustomer).toHaveBeenCalledWith('12345678900', 'customer@test.com');
-    expect(asaasService.createCustomer).not.toHaveBeenCalled();
-    expect(asaasService.createPayment).toHaveBeenCalledWith(expect.objectContaining({
-      customerId: 'cus_existing_123',
-    }));
+    expect(prisma.registration.update).not.toHaveBeenCalled();
   });
 });

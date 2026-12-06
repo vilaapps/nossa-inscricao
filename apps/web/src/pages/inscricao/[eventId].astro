@@ -1,8 +1,8 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { PrismaClient } from '@prisma/client';
 import { effectiveFeeRate, getCategoryBatchStatus } from '@syncflow/shared';
 import RegistrationForm from '../../components/react/RegistrationForm';
+import { prisma } from '../../lib/server/prisma';
 
 const { eventId } = Astro.params;
 
@@ -10,11 +10,9 @@ if (!eventId) {
   return Astro.redirect('/404');
 }
 
-const prisma = new PrismaClient();
-
 // Buscar o evento com as categorias, lotes e tenant
 const event = await prisma.event.findFirst({
-  where: { id: eventId, status: 'PUBLISHED' },
+  where: { id: eventId, status: 'PUBLISHED', deletedAt: null },
   include: {
     tenant: true,
     categories: {
@@ -31,8 +29,6 @@ const event = await prisma.event.findFirst({
     },
   },
 });
-
-await prisma.$disconnect();
 
 if (!event) {
   return Astro.redirect('/404');

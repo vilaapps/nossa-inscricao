@@ -3,6 +3,7 @@ import {
   calcOrder,
   getCategoryBatchStatus,
   checkCategoryEligibility,
+  generatePixQrDataUrl,
 } from '@syncflow/shared';
 
 interface CategoryBatch {
@@ -102,6 +103,7 @@ export default function RegistrationForm({
   // Passo 4: Pagamento PIX e Polling
   const [paymentStatus, setPaymentStatus] = useState('PENDING');
   const [pixQrCode, setPixQrCode] = useState('');
+  const [pixQrDataUrl, setPixQrDataUrl] = useState('');
   const [pixExpiration, setPixExpiration] = useState('');
   const [amount, setAmount] = useState(0);
   const [pollingAttempts, setPollingAttempts] = useState(0);
@@ -210,7 +212,7 @@ export default function RegistrationForm({
       '4012001037141112',
       '0000000000000001',
     ];
-    if (localTestCards.includes(digits)) return true;
+    if (import.meta.env.DEV && localTestCards.includes(digits)) return true;
     if (digits.length < 13 || digits.length > 19) return false;
 
     let sum = 0;
@@ -454,6 +456,30 @@ export default function RegistrationForm({
 
     return () => clearTimeout(timer);
   }, [step, registrationId, paymentStatus]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!pixQrCode) {
+      setPixQrDataUrl('');
+      return;
+    }
+
+    generatePixQrDataUrl(pixQrCode)
+      .then((dataUrl) => {
+        if (!cancelled) {
+          setPixQrDataUrl(dataUrl);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPixQrDataUrl('');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pixQrCode]);
 
   const handleCopyPix = () => {
     if (!pixQrCode) return;
@@ -1014,9 +1040,9 @@ export default function RegistrationForm({
               ) : (
                 <>
                   <div className="max-w-[220px] mx-auto bg-white p-3 aspect-square flex items-center justify-center border border-ink-muted/20 shadow-lg">
-                    {pixQrCode ? (
+                    {pixQrDataUrl ? (
                       <img
-                        src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(pixQrCode)}`}
+                        src={pixQrDataUrl}
                         alt="QR Code PIX para pagamento"
                         className="w-full h-full object-contain"
                       />

@@ -40,7 +40,10 @@ export class RegistrationsController {
   @ApiResponse({ status: 404, description: 'Evento não encontrado' })
   async create(@Req() req: any, @Body() dto: CreateRegistrationDto) {
     const userId = req.user.id;
-    return this.registrationsService.create(userId, dto);
+    const remoteIp =
+      (req.headers?.['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+      req.ip;
+    return this.registrationsService.create(userId, dto, remoteIp);
   }
 
   @Get(':id')

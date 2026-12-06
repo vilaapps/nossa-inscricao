@@ -1,7 +1,9 @@
 ---
 import BaseLayout from '../../../layouts/BaseLayout.astro';
-import { PrismaClient } from '@prisma/client';
 import { marked } from 'marked';
+import { sanitizeHtmlFragment, sanitizeStorageAssetUrl } from '@syncflow/shared';
+import { prisma } from '../../../lib/server/prisma';
+import { getOrSyncAuthenticatedUser, hasTenantAccess } from '../../../lib/server/auth-guard';
 
 const genderMap: Record<string, string> = {
   'MALE': 'Masculino',
@@ -9,22 +11,13 @@ const genderMap: Record<string, string> = {
   'OPEN': 'Misto'
 };
 
-// Obter sessao do Clerk
-const auth = Astro.locals.auth();
-const userId = auth.userId;
+const user = await getOrSyncAuthenticatedUser(Astro.locals);
 
-if (!userId) {
+if (!user) {
   return Astro.redirect('/');
 }
 
-const prisma = new PrismaClient();
-
-const user = await prisma.user.findUnique({
-  where: { id: userId },
-});
-
-if (!user || user.role !== 'ORGANIZER') {
-  await prisma.$disconnect();
+if (user.role !== 'ORGANIZER' && user.role !== 'ADMIN') {
   return Astro.redirect('/painel-organizador');
 }
 
@@ -32,7 +25,6 @@ const url = new URL(Astro.request.url);
 const eventId = url.searchParams.get('id');
 
 if (!eventId) {
-  await prisma.$disconnect();
   return Astro.redirect('/painel-organizador');
 }
 
@@ -42,19 +34,27 @@ const event = await prisma.event.findUnique({
     tenant: true,
     categories: true,
     batches: true,
-  }
+  },
 });
 
-await prisma.$disconnect();
-
-if (!event) {
+if (!event || event.deletedAt) {
   return Astro.redirect('/painel-organizador');
 }
 
 // Segurança: O organizador só pode ver seus próprios eventos
-if (event.tenantId !== user.tenantId) {
+if (!hasTenantAccess(user, event.tenantId)) {
   return Astro.redirect('/painel-organizador');
 }
+
+const safeBannerUrl = sanitizeStorageAssetUrl(event.bannerUrl, process.env.PUBLIC_SUPABASE_URL);
+const safeLogoUrl = sanitizeStorageAssetUrl(event.logoUrl, process.env.PUBLIC_SUPABASE_URL);
+const safeContractPdf = sanitizeStorageAssetUrl(event.contractPdf, process.env.PUBLIC_SUPABASE_URL);
+const safeDescriptionHtml = event.description
+  ? sanitizeHtmlFragment(await marked.parse(event.description, { breaks: true }))
+  : 'SEM DESCRIÇÃO INFORMADA';
+const safeContractHtml = event.contractText
+  ? sanitizeHtmlFragment(await marked.parse(event.contractText))
+  : 'SEM TEXTO DE REGULAMENTO';
 ---
 
 <BaseLayout title={`Visualizar: ${event.title}`}>
@@ -113,11 +113,11 @@ if (event.tenantId !== user.tenantId) {
         <div class="space-y-4">
           <div class="text-xs text-ink-muted uppercase tracking-wider mb-1 font-semibold">Preview de Mídia</div>
           <div class="bg-surface border border-ink-muted/20 p-4 h-full flex flex-col items-center justify-center gap-4">
-            {event.logoUrl && (
-              <img src={event.logoUrl} alt="Logo" class="w-16 h-16 object-cover rounded-full border border-ink-muted/30" />
+            {safeLogoUrl && (
+              <img src={safeLogoUrl} alt="Logo" class="w-16 h-16 object-cover rounded-full border border-ink-muted/30" />
             )}
-            {event.bannerUrl ? (
-              <img src={event.bannerUrl} alt="Banner" class="w-full h-32 object-cover border border-ink-muted/30" />
+            {safeBannerUrl ? (
+              <img src={safeBannerUrl} alt="Banner" class="w-full h-32 object-cover border border-ink-muted/30" />
             ) : (
               <div class="w-full h-32 bg-surface-alt border border-ink-muted/20 flex items-center justify-center text-ink-muted">Sem Banner</div>
             )}
@@ -130,7 +130,7 @@ if (event.tenantId !== user.tenantId) {
           Descrição / Sobre a Competição
         </h3>
         <div class="bg-surface border border-ink-muted/20 p-4 text-ink font-sans text-xs max-h-48 overflow-y-auto markdown-body space-y-3">
-          <Fragment set:html={event.description ? marked.parse(event.description, { breaks: true }) : 'SEM DESCRIÇÃO INFORMADA'} />
+          <Fragment set:html={safeDescriptionHtml} />
         </div>
       </div>
 
@@ -145,15 +145,15 @@ if (event.tenantId !== user.tenantId) {
         </div>
         
         <div id="contract-html" class="bg-surface border border-ink-muted/20 p-4 text-ink font-sans text-xs max-h-64 overflow-y-auto markdown-body space-y-4">
-          <Fragment set:html={event.contractText ? marked.parse(event.contractText) : 'SEM TEXTO DE REGULAMENTO'} />
+          <Fragment set:html={safeContractHtml} />
         </div>
 
         <div id="contract-text" class="hidden bg-surface border border-ink-muted/20 p-4 text-ink font-sans text-xs whitespace-pre-wrap max-h-64 overflow-y-auto">
           {event.contractText || 'SEM TEXTO DE REGULAMENTO'}
         </div>
-        {event.contractPdf && (
+        {safeContractPdf && (
           <div class="mt-4">
-            <a href={event.contractPdf} target="_blank" class="text-blue-600 dark:text-blue-400 hover:underline uppercase text-xs font-bold inline-flex items-center gap-1.5">
+            <a href={safeContractPdf} target="_blank" rel="noopener noreferrer" class="text-blue-600 dark:text-blue-400 hover:underline uppercase text-xs font-bold inline-flex items-center gap-1.5">
               Visualizar PDF do Regulamento
             </a>
           </div>

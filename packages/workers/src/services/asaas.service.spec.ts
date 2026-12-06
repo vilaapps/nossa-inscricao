@@ -9,18 +9,22 @@ describe('AsaasService', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     global.fetch = originalFetch;
   });
 
-  // deve instanciar com URL de producao se isProduction for verdadeiro
-  it('should instantiate with production URL when isProduction is true', () => {
+  // deve instanciar com URL de producao se isProduction for verdadeiro ou ASAAS_ENVIRONMENT=production
+  it('should instantiate with production URL when isProduction is true or ASAAS_ENVIRONMENT is production', () => {
     // Arrange & Act
     const service = new AsaasService('prod-key', true);
+    vi.stubEnv('ASAAS_ENVIRONMENT', 'production');
+    const envProdService = new AsaasService('prod-env-key');
 
     // Assert
     expect((service as any).baseUrl).toBe('https://api.asaas.com/v3');
     expect((service as any).globalApiKey).toBe('prod-key');
+    expect((envProdService as any).baseUrl).toBe('https://api.asaas.com/v3');
   });
 
   // deve usar string vazia como chave global se nada for fornecido e env estiver vazia
@@ -176,8 +180,8 @@ describe('AsaasService', () => {
     );
   });
 
-  // deve lancar erro ao tentar criar cobranca de cartao sem dados do cartao ou titular
-  it('should throw an error when creating credit card payment without card details', async () => {
+  // deve lancar erro ao tentar criar cobranca de cartao sem token nem dados do cartao
+  it('should throw an error when creating credit card payment without card token or details', async () => {
     // Arrange
     const service = new AsaasService();
     const input = {
@@ -190,7 +194,39 @@ describe('AsaasService', () => {
     // Act & Assert
     await expect(
       service.createPayment(input)
-    ).rejects.toThrow('Credit card details are required for CREDIT_CARD billing type');
+    ).rejects.toThrow('Credit card token or details are required for CREDIT_CARD billing type');
+  });
+
+  // deve criar cobranca de Cartao de Credito via creditCardToken com sucesso
+  it('should create a credit card payment using creditCardToken without PAN/CVV', async () => {
+    const service = new AsaasService();
+    const mockPaymentResponse = { id: 'pay_tok_123', status: 'CONFIRMED' };
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => mockPaymentResponse,
+    } as Response);
+
+    const response = await service.createPayment({
+      customerId: 'cus_123',
+      billingType: 'CREDIT_CARD',
+      value: 200.0,
+      dueDate: '2026-12-31',
+      creditCardToken: 'tok_pci_safe_123',
+    });
+
+    expect(response).toEqual(mockPaymentResponse);
+    expect(global.fetch).toHaveBeenCalledWith(
+      'https://api-sandbox.asaas.com/v3/payments',
+      expect.objectContaining({
+        body: JSON.stringify({
+          customer: 'cus_123',
+          billingType: 'CREDIT_CARD',
+          value: 200.0,
+          dueDate: '2026-12-31',
+          creditCardToken: 'tok_pci_safe_123',
+        }),
+      })
+    );
   });
 
   // deve criar cobranca de Cartao de Credito com sucesso se todos dados forem providos

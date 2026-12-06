@@ -1,15 +1,29 @@
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5MB
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
+
 /**
  * Helper client-side para realizar upload seguro via Signed Upload URLs.
- * 
- * Fluxo:
- * 1. Pede ao backend (/api/admin/upload-url) uma URL assinada temporária.
- * 2. Faz o upload direto do browser para o Supabase Storage via PUT.
- * 3. Retorna a URL pública final da imagem.
+ * Bloqueia arquivos SVG/executáveis e impõe limite de 5MB antes do envio.
  */
 export async function uploadFileToSupabase(
   file: File,
-  folder: 'banners' | 'logos' | 'general' = 'general'
+  folder: 'banners' | 'logos' | 'contracts' | 'general' = 'general',
 ): Promise<string> {
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error('O arquivo excede o tamanho máximo permitido de 5MB.');
+  }
+
+  if (!ALLOWED_MIME_TYPES.has(file.type)) {
+    throw new Error(
+      'Formato de arquivo não permitido. Utilize apenas JPG, PNG, WebP ou PDF.',
+    );
+  }
+
   const clerk = (window as any).Clerk;
   if (!clerk || !clerk.session) {
     throw new Error('Sessão expirada. Faça login novamente.');
@@ -17,7 +31,6 @@ export async function uploadFileToSupabase(
 
   const token = await clerk.session.getToken();
 
-  // Step 1: Obter a Signed Upload URL do backend
   const res = await fetch('/api/admin/upload-url', {
     method: 'POST',
     headers: {
@@ -28,21 +41,23 @@ export async function uploadFileToSupabase(
       filename: file.name,
       folder,
       contentType: file.type,
+      fileSize: file.size,
     }),
   });
 
   if (!res.ok) {
-    const errorData = await res.json().catch(() => ({ message: 'Erro ao gerar URL de upload.' }));
+    const errorData = await res
+      .json()
+      .catch(() => ({ message: 'Erro ao gerar URL de upload.' }));
     throw new Error(errorData.message || 'Falha ao autorizar upload.');
   }
 
   const { signedUrl, publicUrl } = await res.json();
 
-  // Step 2: Fazer o upload do arquivo diretamente do navegador para o Supabase Storage
   const uploadRes = await fetch(signedUrl, {
     method: 'PUT',
     headers: {
-      'Content-Type': file.type || 'application/octet-stream',
+      'Content-Type': file.type,
     },
     body: file,
   });
@@ -51,6 +66,5 @@ export async function uploadFileToSupabase(
     throw new Error(`Falha ao enviar arquivo (${uploadRes.statusText})`);
   }
 
-  // Step 3: Retornar a URL pública da imagem
   return publicUrl;
 }
