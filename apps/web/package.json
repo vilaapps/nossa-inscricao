@@ -13,8 +13,6 @@
     "preview": "astro preview",
     "lint": "XDG_CONFIG_HOME=/tmp ASTRO_TELEMETRY_DISABLED=1 astro check",
     "test": "vitest run",
-    "lint": "astro check",
-    "test": "vitest run",
     "astro": "astro"
   },
   "dependencies": {
