@@ -70,18 +70,26 @@ describe('CreateRegistrationDto', () => {
     await expect(target.transform(payload, metadata)).rejects.toThrow();
   });
 
-  // Deve falhar quando athleteGender for diferente de MASCULINO ou FEMININO
-  it('should fail when athleteGender is not MASCULINO or FEMININO', async () => {
-    // Arrange
-    const payload = {
+  // Deve aceitar o gênero OUTROS e rejeitar valores não suportados
+  it('should accept OUTROS and reject unsupported athleteGender values', async () => {
+    const validOutrosPayload = {
       eventId: 'evt-123',
       categoryId: 'cat-456',
       athleteBirthDate: '1995-05-20T00:00:00.000Z',
-      athleteGender: 'OUTRO',
+      athleteGender: 'OUTROS',
     };
 
-    // Act & Assert
-    await expect(target.transform(payload, metadata)).rejects.toThrow();
+    const validated = await target.transform(validOutrosPayload, metadata);
+    expect(validated.athleteGender).toBe('OUTROS');
+
+    const invalidPayload = {
+      eventId: 'evt-123',
+      categoryId: 'cat-456',
+      athleteBirthDate: '1995-05-20T00:00:00.000Z',
+      athleteGender: 'INVALIDO',
+    };
+
+    await expect(target.transform(invalidPayload, metadata)).rejects.toThrow();
   });
 
   // Deve rejeitar campos desconhecidos devido ao forbidNonWhitelisted

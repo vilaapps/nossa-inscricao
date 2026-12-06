@@ -35,11 +35,11 @@ export class CreateRegistrationDto {
 
   @ApiProperty({
     description: 'Gênero do atleta para conferência de categoria',
-    enum: ['MASCULINO', 'FEMININO'],
+    enum: ['MASCULINO', 'FEMININO', 'OUTROS'],
   })
-  @IsIn(['MASCULINO', 'FEMININO'])
+  @IsIn(['MASCULINO', 'FEMININO', 'OUTROS'])
   @IsNotEmpty()
-  athleteGender: 'MASCULINO' | 'FEMININO';
+  athleteGender: 'MASCULINO' | 'FEMININO' | 'OUTROS';
 
   @ApiPropertyOptional({
     description:

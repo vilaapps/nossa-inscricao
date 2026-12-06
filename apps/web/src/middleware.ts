@@ -8,6 +8,7 @@ import {
 const isPublicRoute = createRouteMatcher([
   '/',
   '/eventos/(.*)',
+  '/embed/(.*)',
   '/verificar/(.*)',
   '/termos',
   '/privacidade',
@@ -58,5 +59,7 @@ export const onRequest = clerkMiddleware(async (auth, context, next) => {
   }
 
   const response = await next();
-  return applyWebSecurityHeaders(response);
+  return applyWebSecurityHeaders(response, {
+    allowFrameEmbed: url.pathname.startsWith('/embed/'),
+  });
 });

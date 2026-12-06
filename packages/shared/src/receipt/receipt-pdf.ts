@@ -8,6 +8,7 @@ import {
 } from './receipt-model';
 
 import { DEFAULT_APP_LOGO_BASE64 } from './receipt-logo';
+import { formatGenderLabel } from '../rules/share-event';
 
 export { DEFAULT_APP_LOGO_BASE64 };
 
@@ -163,7 +164,7 @@ export async function renderReceiptPdf(data: ReceiptData): Promise<Buffer> {
     const birthFormatted = formatReceiptBirthDate(data.athleteBirthDate);
     const athleteDetailsParts: string[] = [];
     if (birthFormatted) athleteDetailsParts.push(`Nascimento: ${birthFormatted}`);
-    if (data.athleteGender) athleteDetailsParts.push(`Gênero: ${data.athleteGender}`);
+    if (data.athleteGender) athleteDetailsParts.push(`Gênero: ${formatGenderLabel(data.athleteGender)}`);
 
     if (athleteDetailsParts.length > 0) {
       doc

@@ -186,11 +186,19 @@ export async function getOrSyncAuthenticatedUser(
   return resolved;
 }
 
-export function applyWebSecurityHeaders(response: Response): Response {
+export function applyWebSecurityHeaders(
+  response: Response,
+  options?: { allowFrameEmbed?: boolean },
+): Response {
   const headers = new Headers(response.headers);
+  const allowEmbed = Boolean(options?.allowFrameEmbed);
 
   headers.set('X-Content-Type-Options', 'nosniff');
-  headers.set('X-Frame-Options', 'DENY');
+  if (allowEmbed) {
+    headers.delete('X-Frame-Options');
+  } else {
+    headers.set('X-Frame-Options', 'DENY');
+  }
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   headers.set(
     'Strict-Transport-Security',
@@ -212,7 +220,7 @@ export function applyWebSecurityHeaders(response: Response): Response {
         "img-src 'self' data: blob: https://*.supabase.co https://*.clerk.com https://img.clerk.com",
         "connect-src 'self' http://localhost:* https://*.nossainscricao.com.br https://*.onrender.com https://*.supabase.co https://*.clerk.accounts.dev https://clerk.nossainscricao.com.br",
         "frame-src 'self' https://www.google.com https://maps.google.com https://www.google.com.br https://maps.google.com.br https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://*.supabase.co https://challenges.cloudflare.com",
-        "frame-ancestors 'none'",
+        allowEmbed ? 'frame-ancestors *' : "frame-ancestors 'none'",
         "base-uri 'self'",
         "object-src 'none'",
       ].join('; '),

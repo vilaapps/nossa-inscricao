@@ -193,8 +193,9 @@ describe('checkCategoryEligibility', () => {
     // Act & Assert
     expect(checkCategoryEligibility(categoryMisto, { birthDate: '1995-01-01', gender: 'MASCULINO' }, eventDate).eligible).toBe(true);
     expect(checkCategoryEligibility(categoryMisto, { birthDate: '1995-01-01', gender: 'FEMININO' }, eventDate).eligible).toBe(true);
+    expect(checkCategoryEligibility(categoryMisto, { birthDate: '1995-01-01', gender: 'OUTROS' }, eventDate).eligible).toBe(true);
     expect(checkCategoryEligibility(categoryNull, { birthDate: '1995-01-01', gender: 'FEMININO' }, eventDate).eligible).toBe(true);
-    expect(checkCategoryEligibility(categoryEmpty, { birthDate: '1995-01-01', gender: 'FEMININO' }, eventDate).eligible).toBe(true);
+    expect(checkCategoryEligibility(categoryEmpty, { birthDate: '1995-01-01', gender: 'OUTROS' }, eventDate).eligible).toBe(true);
   });
 
   // Deve rejeitar quando atleta não informar gênero e a categoria exigir gênero específico
@@ -243,5 +244,39 @@ describe('checkCategoryEligibility', () => {
     expect(result.details?.requiredGender).toBe('FEMININO');
     expect(result.details?.athleteGender).toBe('MASCULINO');
     expect(result.message).toContain('feminino');
+  });
+
+  // Deve aprovar atleta OUTROS em categoria OUTROS e rejeitar outros gêneros
+  it('should handle OUTROS category and custom gender labels accurately', () => {
+    const categoryOutros: CategoryEligibilityInput = { gender: 'OUTROS' };
+    const categoryCustom: CategoryEligibilityInput = { gender: 'ESPECIAL' };
+
+    expect(
+      checkCategoryEligibility(categoryOutros, { birthDate: '1995-01-01', gender: 'OUTROS' }, eventDate).eligible,
+    ).toBe(true);
+
+    const rejectedOutros = checkCategoryEligibility(
+      categoryOutros,
+      { birthDate: '1995-01-01', gender: 'MASCULINO' },
+      eventDate,
+    );
+    expect(rejectedOutros.eligible).toBe(false);
+    expect(rejectedOutros.reason).toBe('GENDER_MISMATCH');
+    expect(rejectedOutros.message).toBe('Categoria exclusiva para o gênero outros.');
+
+    const rejectedFemaleForOutros = checkCategoryEligibility(
+      { gender: 'FEMININO' },
+      { birthDate: '1995-01-01', gender: 'OUTROS' },
+      eventDate,
+    );
+    expect(rejectedFemaleForOutros.eligible).toBe(false);
+
+    const rejectedCustom = checkCategoryEligibility(
+      categoryCustom,
+      { birthDate: '1995-01-01', gender: 'OUTROS' },
+      eventDate,
+    );
+    expect(rejectedCustom.eligible).toBe(false);
+    expect(rejectedCustom.message).toBe('Categoria exclusiva para o gênero especial.');
   });
 });

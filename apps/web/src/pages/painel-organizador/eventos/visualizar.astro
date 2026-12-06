@@ -7,8 +7,12 @@ import { getOrSyncAuthenticatedUser, hasTenantAccess } from '../../../lib/server
 
 const genderMap: Record<string, string> = {
   'MALE': 'Masculino',
+  'MASCULINO': 'Masculino',
   'FEMALE': 'Feminino',
-  'OPEN': 'Misto'
+  'FEMININO': 'Feminino',
+  'OUTROS': 'Outros',
+  'OPEN': 'Misto',
+  'MISTO': 'Misto'
 };
 
 const user = await getOrSyncAuthenticatedUser(Astro.locals);

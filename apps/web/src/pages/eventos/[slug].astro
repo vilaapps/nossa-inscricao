@@ -8,8 +8,10 @@ import {
   sanitizeHtmlFragment,
   getCategoryBatchStatus,
   stripMarkdownToPlainText,
+  formatPriceOrFree,
 } from '@syncflow/shared';
 import EventRegistrationCta from '../../components/react/EventRegistrationCta';
+import EventShareModal from '../../components/react/EventShareModal';
 import { prisma } from '../../lib/server/prisma';
 
 const { userId } = Astro.locals.auth();
@@ -110,13 +112,7 @@ let closedReason = 'Inscrições Encerradas';
 if (isEventSoldOut) closedReason = 'Vagas Esgotadas';
 else if (isEventDatePast) closedReason = 'Competição Já Realizada';
 
-// Formatar moeda
-const formatCurrency = (val: number) => {
-  return new Intl.NumberFormat('pt-BR', {
-    style: 'currency',
-    currency: 'BRL',
-  }).format(val);
-};
+const shareBaseUrl = Astro.url.origin || Astro.site?.toString() || 'https://nossainscricao.com.br';
 
 const defaultContractText = `CONTRATO E REGULAMENTO PADRÃO DE INSCRIÇÃO EM EVENTOS
 
@@ -328,7 +324,7 @@ const safeContractHtml = sanitizeHtmlFragment(
               <div class="grid grid-cols-2 gap-2 mt-4 pt-4 border-t border-ink-muted/20 text-xs">
                 <div>
                   <span class="text-ink-muted block uppercase">Valor Base</span>
-                  <span class="text-emerald-600 dark:text-emerald-400 font-bold text-sm block mt-0.5">{formatCurrency(Number(activeBatch.price))}</span>
+                  <span class="text-emerald-600 dark:text-emerald-400 font-bold text-sm block mt-0.5">{formatPriceOrFree(Number(activeBatch.price))}</span>
                 </div>
                 <div>
                   <span class="text-ink-muted block uppercase">Taxa Adm</span>
@@ -345,7 +341,7 @@ const safeContractHtml = sanitizeHtmlFragment(
               <div class="grid grid-cols-2 gap-2 mt-4 pt-4 border-t border-ink-muted/20 text-xs">
                 <div>
                   <span class="text-ink-muted block uppercase">Valor Previsto</span>
-                  <span class="text-ink font-bold text-sm block mt-0.5">{formatCurrency(Number(candidateBatches[0].price))}</span>
+                  <span class="text-ink font-bold text-sm block mt-0.5">{formatPriceOrFree(Number(candidateBatches[0].price))}</span>
                 </div>
                 <div>
                   <span class="text-ink-muted block uppercase">Status</span>
@@ -367,6 +363,15 @@ const safeContractHtml = sanitizeHtmlFragment(
             isClosed={isClosed}
             closedReason={closedReason}
             opensAt={earliestOpensAt ? earliestOpensAt.toISOString() : null}
+          />
+
+          <!-- Compartilhamento Oficial (Link, Código, Redes Sociais & Embed) -->
+          <EventShareModal
+            client:load
+            baseUrl={shareBaseUrl}
+            slug={event.slug}
+            title={event.title}
+            eventId={event.id}
           />
         </div>
       </div>
