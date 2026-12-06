@@ -1,76 +1,30 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { PrismaClient } from '@prisma/client';
+import { effectiveFeeRate } from '@syncflow/shared';
+import { prisma } from '../../lib/server/prisma';
+import { getOrSyncAuthenticatedUser } from '../../lib/server/auth-guard';
 
-// Obter sessao do Clerk
-const auth = Astro.locals.auth();
-const userId = auth.userId;
+const user = await getOrSyncAuthenticatedUser(Astro.locals);
 
-if (!userId) {
-  return Astro.redirect('/');
-}
-
-const prisma = new PrismaClient();
-
-// Buscar usuario no banco local para verificar role e tenant
-let user = await prisma.user.findUnique({
-  where: { id: userId },
-});
-
-// Se o usuário não existir localmente, criamos o cadastro inicial como PARTICIPANT
 if (!user) {
-  const clerkUser = await Astro.locals.currentUser();
-  if (!clerkUser) {
-    await prisma.$disconnect();
-    return Astro.redirect('/');
-  }
-  const email = clerkUser.emailAddresses[0]?.emailAddress || '';
-  const name = clerkUser.firstName ? `${clerkUser.firstName} ${clerkUser.lastName || ''}`.trim() : '';
-  
-  const isSuperAdmin = email === 'nossainscricao@gmail.com';
-  
-  if (isSuperAdmin) {
-    await prisma.tenant.upsert({
-      where: { id: 'tenant-platform' },
-      update: {},
-      create: {
-        id: 'tenant-platform',
-        name: 'Plataforma Nossa Inscrição',
-        commissionRate: 10.00,
-      }
-    });
-
-    user = await prisma.user.create({
-      data: {
-        id: userId,
-        email,
-        name,
-        role: 'ADMIN',
-        tenantId: 'tenant-platform',
-      }
-    });
-  } else {
-    user = await prisma.user.create({
-      data: {
-        id: userId,
-        email,
-        name,
-        role: 'PARTICIPANT',
-      }
-    });
-  }
+  return Astro.redirect('/');
 }
 
 // Se for ADMIN, redirecionar para o painel admin
 if (user.role === 'ADMIN') {
-  await prisma.$disconnect();
   return Astro.redirect('/admin/dashboard');
 }
 
 const isOrganizer = user.role === 'ORGANIZER';
 const isParticipant = user.role === 'PARTICIPANT';
 
-let tenant = null;
+const organizerRequest = isParticipant
+  ? await prisma.organizerRequest.findUnique({
+      where: { userId: user.id },
+    })
+  : null;
+
+let tenant: Awaited<ReturnType<typeof prisma.tenant.findUnique>> = null;
 let events: any[] = [];
 
 // --- Dados do Organizador ---
@@ -80,28 +34,28 @@ let confirmedRegistrationsCount = 0;
 let pendingRegistrationsCount = 0;
 let eventStats: any[] = [];
 
-if (isOrganizer) {
-  const tenantId = user.tenantId || 'tenant-1';
+if (isOrganizer && user.tenantId) {
+  const tenantId = user.tenantId;
   tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
   });
 
   events = await prisma.event.findMany({
-    where: { tenantId },
+    where: { tenantId, deletedAt: null },
     include: {
       categories: true,
       batches: true,
       registrations: {
+        where: { deletedAt: null },
         include: {
           payment: true,
-        }
-      }
-    }
+        },
+      },
+    },
   });
 
-  const feeRate = Number(tenant?.commissionRate || 10) / 100;
-  
-  eventStats = events.map(event => {
+  eventStats = events.map((event) => {
+    const feeRate = effectiveFeeRate(event, tenant) / 100;
     let eventRevenue = 0;
     let eventConfirmed = 0;
     let eventPending = 0;
@@ -143,8 +97,6 @@ if (isOrganizer) {
   });
 }
 
-await prisma.$disconnect();
-
 // Taxa de Conversão global (Organizador)
 const conversionRate = totalRegistrationsCount > 0 
   ? (confirmedRegistrationsCount / totalRegistrationsCount) * 100 
@@ -182,57 +134,119 @@ const barGraphHeight = 160;
       <div class="bg-surface-alt border border-ink-muted/20 p-8 relative shadow-sm">
         <div class="absolute top-0 right-0 w-12 h-12 border-t border-r border-ink-muted/20 pointer-events-none"></div>
         
-        <div class="mb-8">
-          <div class="text-xs uppercase tracking-widest text-emerald-600 dark:text-emerald-400 mb-2 flex items-center gap-1.5 justify-center">
-            <span class="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse"></span>
-            Traga seu evento para o SyncFlow
-          </div>
-          <h2 class="font-heading text-2xl font-extrabold text-ink uppercase tracking-wider text-center">Seja um Organizador</h2>
-          <p class="text-ink-muted text-xs mt-3 font-sans text-center leading-relaxed">
-            Cadastre os dados de sua organização ou assessoria abaixo para liberar a criação de competições e venda de inscrições. Você continuará podendo participar de eventos como atleta com a mesma conta.
-          </p>
-        </div>
+        {organizerRequest?.status === 'PENDING' ? (
+          <div class="space-y-6">
+            <div class="text-xs uppercase tracking-widest text-amber-500 flex items-center gap-2 justify-center font-bold">
+              <span class="w-2 h-2 bg-amber-500 rounded-none animate-ping"></span>
+              STATUS // AGUARDANDO MODERAÇÃO
+            </div>
 
-        <form id="onboarding-form" class="space-y-6 text-xs text-ink-muted">
-          <div class="space-y-2">
-            <label for="orgName" class="text-xs uppercase block tracking-wider font-bold text-ink">Nome da Organização / Assessoria</label>
-            <input
-              type="text"
-              id="orgName"
-              required
-              placeholder="EX: CORRIDA BRASIL ORGANIZAÇÕES"
-              class="w-full bg-surface border border-ink-muted/30 text-ink px-4 py-3 outline-none focus:border-accent transition-colors uppercase placeholder:text-ink-muted/40"
-            />
-          </div>
+            <div class="text-center space-y-2">
+              <h2 class="font-heading text-2xl font-extrabold text-ink uppercase tracking-wider">
+                Solicitação em Análise pela Moderação
+              </h2>
+              <p class="text-ink-muted text-xs font-sans leading-relaxed">
+                Recebemos os dados da sua organização. Por motivos de segurança e conformidade, nossa equipe valida manualmente novos parceiros antes de liberar a criação de competições.
+              </p>
+            </div>
 
-          <div class="space-y-2">
-            <label for="cpfCnpj" class="text-xs uppercase block tracking-wider font-bold text-ink">CPF ou CNPJ</label>
-            <input
-              type="text"
-              id="cpfCnpj"
-              required
-              placeholder="EX: 00.000.000/0001-00"
-              class="w-full bg-surface border border-ink-muted/30 text-ink px-4 py-3 outline-none focus:border-accent transition-colors uppercase placeholder:text-ink-muted/40"
-            />
-          </div>
+            <div class="bg-surface border border-amber-500/30 p-5 space-y-3 text-xs">
+              <div class="flex justify-between border-b border-ink-muted/15 pb-2 gap-4">
+                <span class="text-ink-muted uppercase">Organização</span>
+                <span class="text-ink font-bold uppercase text-right">{organizerRequest.organizationName}</span>
+              </div>
+              <div class="flex justify-between border-b border-ink-muted/15 pb-2 gap-4">
+                <span class="text-ink-muted uppercase">Documento</span>
+                <span class="text-ink font-semibold">{organizerRequest.cpfCnpj}</span>
+              </div>
+              <div class="flex justify-between gap-4">
+                <span class="text-ink-muted uppercase">Enviado em</span>
+                <span class="text-ink">{new Date(organizerRequest.createdAt).toLocaleString('pt-BR')}</span>
+              </div>
+            </div>
 
-          <div id="error-message" class="bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 p-4 hidden uppercase"></div>
-          <div id="success-message" class="bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 p-4 hidden uppercase flex items-center gap-2">
-            <span class="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping"></span>
-            Cadastro concluído! Redirecionando...
+            <div class="pt-2 text-center">
+              <a
+                href="/painel"
+                class="inline-block border border-ink-muted/30 hover:border-accent text-ink text-xs uppercase px-6 py-3 tracking-widest font-bold transition-colors"
+              >
+                Voltar para Minhas Inscrições
+              </a>
+            </div>
           </div>
+        ) : (
+          <>
+            <div class="mb-8">
+              <div class="text-xs uppercase tracking-widest text-emerald-600 dark:text-emerald-400 mb-2 flex items-center gap-1.5 justify-center">
+                <span class="w-1.5 h-1.5 bg-emerald-500 rounded-none animate-pulse"></span>
+                Traga seu evento para o SyncFlow
+              </div>
+              <h2 class="font-heading text-2xl font-extrabold text-ink uppercase tracking-wider text-center">Seja um Organizador</h2>
+              <p class="text-ink-muted text-xs mt-3 font-sans text-center leading-relaxed">
+                Envie os dados da sua organização ou assessoria para análise da nossa equipe de moderação. Após aprovado, o painel completo de criação de competições será liberado.
+              </p>
+            </div>
 
-          <button
-            type="submit"
-            class="w-full bg-emerald-500 hover:bg-emerald-600 text-black text-xs uppercase py-4 tracking-widest font-extrabold transition-all duration-200 cursor-pointer"
-          >
-            CONFIRMAR PARCERIA
-          </button>
-        </form>
+            {organizerRequest?.status === 'REJECTED' && (
+              <div class="bg-red-500/10 border border-red-500/40 p-4 mb-6 space-y-1 text-xs">
+                <div class="font-bold text-red-600 dark:text-red-400 uppercase tracking-wider">
+                  ✕ Solicitação Anterior Reprovada
+                </div>
+                {organizerRequest.rejectionReason && (
+                  <p class="text-ink font-sans leading-relaxed">
+                    Motivo informado: <span class="font-semibold">{organizerRequest.rejectionReason}</span>
+                  </p>
+                )}
+                <p class="text-ink-muted font-sans text-[11px] pt-1">
+                  Corrija as informações abaixo para enviar uma nova solicitação.
+                </p>
+              </div>
+            )}
+
+            <form id="onboarding-form" class="space-y-6 text-xs text-ink-muted">
+              <div class="space-y-2">
+                <label for="orgName" class="text-xs uppercase block tracking-wider font-bold text-ink">Nome da Organização / Assessoria</label>
+                <input
+                  type="text"
+                  id="orgName"
+                  required
+                  value={organizerRequest?.organizationName || ''}
+                  placeholder="EX: CORRIDA BRASIL ORGANIZAÇÕES"
+                  class="w-full bg-surface border border-ink-muted/30 text-ink px-4 py-3 outline-none focus:border-accent transition-colors uppercase placeholder:text-ink-muted/40"
+                />
+              </div>
+
+              <div class="space-y-2">
+                <label for="cpfCnpj" class="text-xs uppercase block tracking-wider font-bold text-ink">CPF ou CNPJ</label>
+                <input
+                  type="text"
+                  id="cpfCnpj"
+                  required
+                  value={organizerRequest?.cpfCnpj || ''}
+                  placeholder="EX: 00.000.000/0001-00"
+                  class="w-full bg-surface border border-ink-muted/30 text-ink px-4 py-3 outline-none focus:border-accent transition-colors uppercase placeholder:text-ink-muted/40"
+                />
+              </div>
+
+              <div id="error-message" class="bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 p-4 hidden uppercase"></div>
+              <div id="success-message" class="bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 p-4 hidden uppercase flex items-center gap-2">
+                <span class="w-1.5 h-1.5 bg-emerald-500 rounded-none animate-ping"></span>
+                Solicitação enviada para análise da moderação! Atualizando...
+              </div>
+
+              <button
+                type="submit"
+                class="w-full bg-emerald-500 hover:bg-emerald-600 text-black text-xs uppercase py-4 tracking-widest font-extrabold transition-all duration-200 cursor-pointer"
+              >
+                SOLICITAR CREDENCIAMENTO
+              </button>
+            </form>
+          </>
+        )}
       </div>
     </section>
 
-    <script is:inline define:vars={{ userEmail: user.email, userName: user.name }}>
+    <script is:inline>
       const form = document.getElementById('onboarding-form');
       const errorDiv = document.getElementById('error-message');
       const successDiv = document.getElementById('success-message');
@@ -254,22 +268,19 @@ const barGraphHeight = 160;
             body: JSON.stringify({
               organizationName: orgName,
               cpfCnpj,
-              email: userEmail,
-              name: userName
-            })
+            }),
           });
 
           const data = await response.json();
 
           if (!response.ok) {
-            throw new Error(data.message || 'Erro ao realizar o onboarding.');
+            throw new Error(data.message || 'Erro ao enviar solicitação de parceria.');
           }
 
           successDiv.classList.remove('hidden');
           setTimeout(() => {
             window.location.reload();
           }, 1500);
-
         } catch (err) {
           errorDiv.textContent = '✕ ' + err.message;
           errorDiv.classList.remove('hidden');

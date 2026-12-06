@@ -1,37 +1,116 @@
 import type { APIRoute } from 'astro';
-import { PrismaClient } from '@prisma/client';
-import { validateEventPayload, normalizeEventPayload, validateBatchPlan, sanitizeGoogleMapsEmbedUrl, sanitizeYouTubeEmbedUrl } from '@syncflow/shared';
+import {
+  validateEventPayload,
+  normalizeEventPayload,
+  validateBatchPlan,
+  sanitizeGoogleMapsEmbedUrl,
+  sanitizeYouTubeEmbedUrl,
+  sanitizeStorageAssetUrl,
+} from '@syncflow/shared';
+import { prisma } from '../../../../lib/server/prisma';
+import {
+  getOrSyncAuthenticatedUser,
+  hasTenantAccess,
+  jsonResponse,
+} from '../../../../lib/server/auth-guard';
 
 export const POST: APIRoute = async ({ request, locals }) => {
-  const auth = locals.auth();
-  const userId = auth.userId;
+  const user = await getOrSyncAuthenticatedUser(locals);
 
-  if (!userId) {
-    return new Response(JSON.stringify({ message: 'Usuário não autenticado.' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json' },
-    });
+  if (!user) {
+    return jsonResponse({ message: 'Usuário não autenticado.' }, 401);
   }
 
-  const prisma = new PrismaClient();
+  const isAdmin = user.role === 'ADMIN';
+
+  if (!isAdmin && user.role !== 'ORGANIZER') {
+    return jsonResponse(
+      {
+        message:
+          'Acesso negado. Apenas organizadores ou administradores podem editar eventos.',
+      },
+      403,
+    );
+  }
 
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-    });
+    const body = await request.json();
+    const {
+      eventId,
+      title,
+      description,
+      date,
+      availableSlots,
+      eventType,
+      location,
+      locationUrl,
+      bannerUrl,
+      logoUrl,
+      trailerUrl,
+      categories,
+      batches,
+      contractText,
+      contractPdf,
+      hasKit,
+      kitSizes,
+      adminFeeRate,
+      registrationOpensAt,
+    } = body || {};
 
-    const isSuperAdmin = user?.role === 'ADMIN' || user?.email === 'nossainscricao@gmail.com';
-
-    if (!user || (!isSuperAdmin && user.role !== 'ORGANIZER')) {
-      return new Response(JSON.stringify({ message: 'Acesso negado. Apenas organizadores ou administradores podem editar eventos.' }), {
-        status: 403,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (!eventId || !title || !date || !availableSlots) {
+      return jsonResponse(
+        { message: 'ID, título, data e limite de vagas são obrigatórios.' },
+        400,
+      );
     }
 
-    const body = await request.json();
-    
-    const { eventId, title, description, date, availableSlots, eventType, location, locationUrl, bannerUrl, logoUrl, trailerUrl, categories, batches, contractText, contractPdf, hasKit, kitSizes, adminFeeRate, registrationOpensAt } = body;
+    const event = await prisma.event.findUnique({
+      where: { id: eventId },
+    });
+
+    if (!event || event.deletedAt) {
+      return jsonResponse({ message: 'Evento não encontrado.' }, 404);
+    }
+
+    if (!hasTenantAccess(user, event.tenantId)) {
+      return jsonResponse(
+        { message: 'Acesso negado. Você só pode editar eventos da sua organização.' },
+        403,
+      );
+    }
+
+    if (!isAdmin && event.status !== 'DRAFT' && event.status !== 'REJECTED') {
+      return jsonResponse(
+        {
+          message:
+            'Acesso negado. Eventos aprovados não podem ser editados por organizadores.',
+        },
+        400,
+      );
+    }
+
+    // Regra de Negócio (#11): Organizadores não podem sobrescrever adminFeeRate
+    if (!isAdmin && adminFeeRate !== undefined && adminFeeRate !== null && String(adminFeeRate).trim() !== '') {
+      const currentRate =
+        event.adminFeeRate !== null && event.adminFeeRate !== undefined
+          ? Number(event.adminFeeRate)
+          : null;
+      if (Number(adminFeeRate) !== currentRate) {
+        return jsonResponse(
+          {
+            message:
+              'Apenas administradores da plataforma podem alterar ou isentar a taxa administrativa.',
+          },
+          403,
+        );
+      }
+    }
+
+    const effectiveAdminFeeInput = isAdmin
+      ? adminFeeRate
+      : event.adminFeeRate !== null && event.adminFeeRate !== undefined
+        ? Number(event.adminFeeRate)
+        : null;
 
     const validation = validateEventPayload({
       name: title,
@@ -39,56 +118,56 @@ export const POST: APIRoute = async ({ request, locals }) => {
       registrationOpensAt,
       hasKit,
       kitSizes,
-      adminFeeRate,
+      adminFeeRate: effectiveAdminFeeInput,
     });
 
     if (!validation.valid) {
-      return new Response(JSON.stringify({ message: validation.errors.join(' ') }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return jsonResponse({ message: validation.errors.join(' ') }, 400);
     }
 
     const normalized = normalizeEventPayload({
       description,
       hasKit,
       kitSizes,
-      adminFeeRate,
+      adminFeeRate: effectiveAdminFeeInput,
     });
 
-    if (!eventId || !title || !date || !availableSlots) {
-      return new Response(JSON.stringify({ message: 'ID, título, data e limite de vagas são obrigatórios.' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (!categories || !Array.isArray(categories) || categories.length === 0) {
+      return jsonResponse(
+        { message: 'O evento precisa ter pelo menos uma categoria cadastrada.' },
+        400,
+      );
     }
 
-    if (!categories || categories.length === 0) {
-      return new Response(JSON.stringify({ message: 'O evento precisa ter pelo menos uma categoria cadastrada.' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    const totalCategorySlots = categories.reduce((sum: number, cat: any) => sum + Number(cat.slots || cat.totalSlots || 0), 0);
+    const totalCategorySlots = categories.reduce(
+      (sum: number, cat: any) =>
+        sum + Number(cat.slots || cat.totalSlots || 0),
+      0,
+    );
     if (totalCategorySlots > Number(availableSlots)) {
-      return new Response(JSON.stringify({ message: `A soma das vagas das categorias (${totalCategorySlots}) não pode ultrapassar o limite geral do evento (${availableSlots}).` }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return jsonResponse(
+        {
+          message: `A soma das vagas das categorias (${totalCategorySlots}) não pode ultrapassar o limite geral do evento (${availableSlots}).`,
+        },
+        400,
+      );
     }
 
-    // Validar plano de lotes para cada categoria
     for (const cat of categories) {
-      const catBatches = cat.batches && cat.batches.length > 0 ? cat.batches : batches;
+      const catBatches =
+        cat.batches && cat.batches.length > 0 ? cat.batches : batches;
       if (!catBatches || catBatches.length === 0) {
-        return new Response(JSON.stringify({ message: `A categoria "${cat.name}" precisa ter pelo menos um lote ativo de inscrição.` }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return jsonResponse(
+          {
+            message: `A categoria "${cat.name}" precisa ter pelo menos um lote ativo de inscrição.`,
+          },
+          400,
+        );
       }
 
-      const categoryTotalSlots = Number(cat.slots || cat.totalSlots || availableSlots);
+      const categoryTotalSlots = Number(
+        cat.slots || cat.totalSlots || availableSlots,
+      );
       const batchPlanResult = validateBatchPlan(
         catBatches.map((b: any, index: number) => ({
           name: b.name,
@@ -97,7 +176,12 @@ export const POST: APIRoute = async ({ request, locals }) => {
           price: Number(b.price || 0),
           startDate: b.startDate,
           endDate: b.endDate,
-          maxQuantity: b.maxQuantity !== undefined && b.maxQuantity !== null && b.maxQuantity !== '' ? Number(b.maxQuantity) : null,
+          maxQuantity:
+            b.maxQuantity !== undefined &&
+            b.maxQuantity !== null &&
+            b.maxQuantity !== ''
+              ? Number(b.maxQuantity)
+              : null,
         })),
         {
           name: cat.name,
@@ -110,55 +194,40 @@ export const POST: APIRoute = async ({ request, locals }) => {
       );
 
       if (!batchPlanResult.valid) {
-        return new Response(JSON.stringify({ message: `Categoria "${cat.name}": ${batchPlanResult.errors.join(' ')}` }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return jsonResponse(
+          {
+            message: `Categoria "${cat.name}": ${batchPlanResult.errors.join(' ')}`,
+          },
+          400,
+        );
       }
     }
 
-    // 1. Buscar o evento
-    const event = await prisma.event.findUnique({
-      where: { id: eventId },
-    });
+    const trustedStorageBase = process.env.PUBLIC_SUPABASE_URL || null;
+    const safeBannerUrl = sanitizeStorageAssetUrl(bannerUrl, trustedStorageBase);
+    const safeLogoUrl = sanitizeStorageAssetUrl(logoUrl, trustedStorageBase);
+    const safeContractPdf = sanitizeStorageAssetUrl(
+      contractPdf,
+      trustedStorageBase,
+    );
 
-    if (!event) {
-      return new Response(JSON.stringify({ message: 'Evento não encontrado.' }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (contractPdf && !safeContractPdf) {
+      return jsonResponse(
+        { message: 'URL do arquivo PDF de regulamento inválida ou não confiável.' },
+        400,
+      );
     }
 
-    const isAdmin = user.role === 'ADMIN' || user.email === 'nossainscricao@gmail.com';
+    const targetStatus =
+      isAdmin && event.status === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT';
 
-    // Validar tenant
-    if (!isAdmin && user.role === 'ORGANIZER' && event.tenantId !== user.tenantId) {
-      return new Response(JSON.stringify({ message: 'Acesso negado. Você só pode editar eventos da sua organização.' }), {
-        status: 403,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    // Validar status DRAFT ou REJECTED (se não for super admin)
-    if (!isAdmin && event.status !== 'DRAFT' && event.status !== 'REJECTED') {
-      return new Response(JSON.stringify({ message: 'Acesso negado. Eventos aprovados não podem ser editados por organizadores.' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    // Determinar status final do evento (se admin estiver editando evento publicado, mantém PUBLISHED)
-    const targetStatus = (isAdmin && event.status === 'PUBLISHED') ? 'PUBLISHED' : 'DRAFT';
-
-    // Gerar slug a partir do título
-    const slug = title
+    const slug = String(title)
       .toLowerCase()
       .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '') // Remove acentos
+      .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)+/g, '');
 
-    // Verificar colisão de slug com outro evento
     const existingEvent = await prisma.event.findFirst({
       where: {
         slug,
@@ -167,57 +236,77 @@ export const POST: APIRoute = async ({ request, locals }) => {
     });
 
     if (existingEvent) {
-      return new Response(JSON.stringify({ message: 'Já existe outro evento cadastrado com esse título ou slug semelhante.' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return jsonResponse(
+        {
+          message:
+            'Já existe outro evento cadastrado com esse título ou slug semelhante.',
+        },
+        400,
+      );
     }
 
-    // Executar atualização em transação para garantir atomicidade das categorias/lotes
     await prisma.$transaction(async (tx) => {
-      // 1. Atualizar dados básicos do evento
+      const existingRegistrations = await tx.registration.findMany({
+        where: { eventId, deletedAt: null },
+        select: { categoryId: true, batchId: true, status: true },
+      });
+
+      const activeOccupiedStatuses = new Set(['QUEUED', 'PENDING', 'CONFIRMED']);
+      const occupiedEventCount = existingRegistrations.filter((r) =>
+        activeOccupiedStatuses.has(r.status),
+      ).length;
+
+      const occupiedByCategory = new Map<string, number>();
+      for (const reg of existingRegistrations) {
+        if (activeOccupiedStatuses.has(reg.status)) {
+          occupiedByCategory.set(
+            reg.categoryId,
+            (occupiedByCategory.get(reg.categoryId) || 0) + 1,
+          );
+        }
+      }
+
       await tx.event.update({
         where: { id: eventId },
         data: {
-          title,
+          title: String(title).trim(),
           slug,
           description: normalized.description,
           date: new Date(date),
-          registrationOpensAt: registrationOpensAt ? new Date(registrationOpensAt) : null,
-          availableSlots: Number(availableSlots),
+          registrationOpensAt: registrationOpensAt
+            ? new Date(registrationOpensAt)
+            : null,
+          availableSlots: Math.max(0, Number(availableSlots) - occupiedEventCount),
           eventType: eventType || 'CORRIDA',
           hasKit: normalized.hasKit,
           kitSizes: normalized.kitSizes,
           adminFeeRate: normalized.adminFeeRate,
           location: location || null,
           locationUrl: sanitizeGoogleMapsEmbedUrl(locationUrl),
-          bannerUrl: bannerUrl || null,
-          logoUrl: logoUrl || null,
+          bannerUrl: safeBannerUrl,
+          logoUrl: safeLogoUrl,
           trailerUrl: sanitizeYouTubeEmbedUrl(trailerUrl),
           contractText: contractText || null,
-          contractPdf: contractPdf || null,
+          contractPdf: safeContractPdf,
           status: targetStatus,
           rejectionReason: null,
           rejectedAt: null,
         },
       });
 
-      // 2. Tratar categorias e lotes preservando integridade referencial se houver inscrições
-      const existingRegistrations = await tx.registration.findMany({
-        where: { eventId },
-        select: { categoryId: true, batchId: true },
-      });
-
-      const usedCategoryIds = new Set(existingRegistrations.map((r) => r.categoryId));
+      const usedCategoryIds = new Set(
+        existingRegistrations.map((r) => r.categoryId),
+      );
       const usedBatchIds = new Set(existingRegistrations.map((r) => r.batchId));
 
       if (existingRegistrations.length === 0) {
-        // Sem inscrições existentes: recriação total segura
         await tx.category.deleteMany({ where: { eventId } });
         await tx.batch.deleteMany({ where: { eventId } });
 
         for (const cat of categories) {
-          const catTotalSlots = Number(cat.slots || cat.totalSlots || availableSlots);
+          const catTotalSlots = Number(
+            cat.slots || cat.totalSlots || availableSlots,
+          );
           const createdCategory = await tx.category.create({
             data: {
               eventId,
@@ -232,7 +321,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
             },
           });
 
-          const catBatches = cat.batches && cat.batches.length > 0 ? cat.batches : batches;
+          const catBatches =
+            cat.batches && cat.batches.length > 0 ? cat.batches : batches;
           for (let i = 0; i < catBatches.length; i++) {
             const bat = catBatches[i];
             await tx.batch.create({
@@ -243,10 +333,16 @@ export const POST: APIRoute = async ({ request, locals }) => {
                 name: bat.name,
                 price: bat.price.toString(),
                 type: bat.type || 'DATE',
-                position: bat.position !== undefined ? Number(bat.position) : i + 1,
+                position:
+                  bat.position !== undefined ? Number(bat.position) : i + 1,
                 startDate: bat.startDate ? new Date(bat.startDate) : null,
                 endDate: bat.endDate ? new Date(bat.endDate) : null,
-                maxQuantity: bat.maxQuantity !== undefined && bat.maxQuantity !== null && bat.maxQuantity !== '' ? Number(bat.maxQuantity) : null,
+                maxQuantity:
+                  bat.maxQuantity !== undefined &&
+                  bat.maxQuantity !== null &&
+                  bat.maxQuantity !== ''
+                    ? Number(bat.maxQuantity)
+                    : null,
                 soldQuantity: 0,
                 active: i === 0,
               },
@@ -254,25 +350,29 @@ export const POST: APIRoute = async ({ request, locals }) => {
           }
         }
       } else {
-        // Existem inscrições: atualizar e proteger registros referenciados
-        const currentCategories = await tx.category.findMany({ where: { eventId } });
+        const currentCategories = await tx.category.findMany({
+          where: { eventId },
+        });
         const currentBatches = await tx.batch.findMany({ where: { eventId } });
 
-        const incomingCategoryIds = new Set(categories.map((c: any) => c.id).filter(Boolean));
+        const incomingCategoryIds = new Set(
+          categories.map((c: any) => c.id).filter(Boolean),
+        );
 
-        // Deletar categorias não recebidas que não tenham inscrições
         for (const cat of currentCategories) {
           if (!incomingCategoryIds.has(cat.id) && !usedCategoryIds.has(cat.id)) {
             await tx.category.delete({ where: { id: cat.id } });
           }
         }
 
-        // Atualizar ou criar categorias
         for (const cat of categories) {
-          const catTotalSlots = Number(cat.slots || cat.totalSlots || availableSlots);
+          const catTotalSlots = Number(
+            cat.slots || cat.totalSlots || availableSlots,
+          );
           let targetCategoryId = cat.id;
 
           if (cat.id && currentCategories.some((c) => c.id === cat.id)) {
+            const catOccupied = occupiedByCategory.get(cat.id) || 0;
             await tx.category.update({
               where: { id: cat.id },
               data: {
@@ -281,7 +381,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
                 minAge: cat.minAge ? Number(cat.minAge) : null,
                 maxAge: cat.maxAge ? Number(cat.maxAge) : null,
                 totalSlots: catTotalSlots,
-                availableSlots: catTotalSlots,
+                availableSlots: Math.max(0, catTotalSlots - catOccupied),
               },
             });
           } else {
@@ -301,9 +401,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
             targetCategoryId = created.id;
           }
 
-          const catBatches = cat.batches && cat.batches.length > 0 ? cat.batches : batches;
-          const incomingCatBatchIds = new Set(catBatches.map((b: any) => b.id).filter(Boolean));
-
+          const catBatches =
+            cat.batches && cat.batches.length > 0 ? cat.batches : batches;
           for (let index = 0; index < catBatches.length; index++) {
             const bat = catBatches[index];
             if (bat.id && currentBatches.some((b) => b.id === bat.id)) {
@@ -313,10 +412,18 @@ export const POST: APIRoute = async ({ request, locals }) => {
                   name: bat.name,
                   price: bat.price.toString(),
                   type: bat.type || 'DATE',
-                  position: bat.position !== undefined ? Number(bat.position) : index + 1,
+                  position:
+                    bat.position !== undefined
+                      ? Number(bat.position)
+                      : index + 1,
                   startDate: bat.startDate ? new Date(bat.startDate) : null,
                   endDate: bat.endDate ? new Date(bat.endDate) : null,
-                  maxQuantity: bat.maxQuantity !== undefined && bat.maxQuantity !== null && bat.maxQuantity !== '' ? Number(bat.maxQuantity) : null,
+                  maxQuantity:
+                    bat.maxQuantity !== undefined &&
+                    bat.maxQuantity !== null &&
+                    bat.maxQuantity !== ''
+                      ? Number(bat.maxQuantity)
+                      : null,
                   categoryId: targetCategoryId,
                 },
               });
@@ -326,10 +433,18 @@ export const POST: APIRoute = async ({ request, locals }) => {
                   name: bat.name,
                   price: bat.price.toString(),
                   type: bat.type || 'DATE',
-                  position: bat.position !== undefined ? Number(bat.position) : index + 1,
+                  position:
+                    bat.position !== undefined
+                      ? Number(bat.position)
+                      : index + 1,
                   startDate: bat.startDate ? new Date(bat.startDate) : null,
                   endDate: bat.endDate ? new Date(bat.endDate) : null,
-                  maxQuantity: bat.maxQuantity !== undefined && bat.maxQuantity !== null && bat.maxQuantity !== '' ? Number(bat.maxQuantity) : null,
+                  maxQuantity:
+                    bat.maxQuantity !== undefined &&
+                    bat.maxQuantity !== null &&
+                    bat.maxQuantity !== ''
+                      ? Number(bat.maxQuantity)
+                      : null,
                   soldQuantity: 0,
                   active: index === 0,
                   tenantId: event.tenantId,
@@ -341,10 +456,10 @@ export const POST: APIRoute = async ({ request, locals }) => {
           }
         }
 
-        // Deletar lotes não recebidos que não tenham inscrições
         const allIncomingBatchIds = new Set<string>();
         for (const cat of categories) {
-          const cBatches = cat.batches && cat.batches.length > 0 ? cat.batches : batches;
+          const cBatches =
+            cat.batches && cat.batches.length > 0 ? cat.batches : batches;
           for (const b of cBatches) {
             if (b.id) allIncomingBatchIds.add(b.id);
           }
@@ -357,42 +472,12 @@ export const POST: APIRoute = async ({ request, locals }) => {
       }
     });
 
-    return new Response(JSON.stringify({ success: true, eventId }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-
+    return jsonResponse({ success: true, eventId });
   } catch (err: any) {
-    console.error('Erro na rota:', err);
-    
-    // Tenta salvar o log de forma segura
-    try {
-      const errorData = JSON.parse(JSON.stringify(err, Object.getOwnPropertyNames(err)));
-      // Garante que prisma está instanciado no escopo
-      if (typeof prisma !== 'undefined') {
-        await prisma.systemLog.create({
-          data: {
-            source: 'BACKEND',
-            errorData: errorData,
-          }
-        });
-      }
-    } catch (logErr) {
-      console.error('Erro ao salvar log no banco:', logErr);
-    }
-    
-    // Filtro de segurança para não expor detalhes de banco ao cliente
-    const isPrismaError = err.clientVersion || err.code || err.meta;
-    const isSupabaseError = err.__isStorageError || err.status === 400 || err.status === 403;
-    const clientMessage = (isPrismaError || isSupabaseError) 
-      ? 'Ocorreu um erro interno no servidor ao processar sua requisição.' 
-      : (err.message || 'Erro interno do servidor.');
-
-    return new Response(JSON.stringify({ message: clientMessage }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  } finally {
-    await prisma.$disconnect();
+    console.error('Erro na rota POST /api/admin/eventos/editar:', err);
+    return jsonResponse(
+      { message: 'Ocorreu um erro interno ao processar a edição do evento.' },
+      500,
+    );
   }
 };

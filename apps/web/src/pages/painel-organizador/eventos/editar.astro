@@ -1,25 +1,16 @@
 ---
 import BaseLayout from '../../../layouts/BaseLayout.astro';
-import { PrismaClient } from '@prisma/client';
 import EditEventForm from '../../../components/react/EditEventForm';
+import { prisma } from '../../../lib/server/prisma';
+import { getOrSyncAuthenticatedUser, hasTenantAccess } from '../../../lib/server/auth-guard';
 
-// Obter sessao do Clerk
-const auth = Astro.locals.auth();
-const userId = auth.userId;
+const user = await getOrSyncAuthenticatedUser(Astro.locals);
 
-if (!userId) {
+if (!user) {
   return Astro.redirect('/');
 }
 
-const prisma = new PrismaClient();
-
-// Validar role de organizador no banco de dados local
-const user = await prisma.user.findUnique({
-  where: { id: userId },
-});
-
-if (!user || (user.role !== 'ORGANIZER' && user.role !== 'ADMIN')) {
-  await prisma.$disconnect();
+if (user.role !== 'ORGANIZER' && user.role !== 'ADMIN') {
   return Astro.redirect('/painel-organizador');
 }
 
@@ -28,7 +19,6 @@ const url = new URL(Astro.request.url);
 const eventId = url.searchParams.get('id');
 
 if (!eventId) {
-  await prisma.$disconnect();
   return Astro.redirect('/painel-organizador');
 }
 
@@ -45,17 +35,15 @@ const event = await prisma.event.findUnique({
   },
 });
 
-await prisma.$disconnect();
-
-if (!event) {
+if (!event || event.deletedAt) {
   return Astro.redirect('/painel-organizador');
 }
 
-// Identificar super admin
-const isAdmin = user.role === 'ADMIN' || user.email === 'nossainscricao@gmail.com';
+// Identificar super admin exclusivamente pela role verificada
+const isAdmin = user.role === 'ADMIN';
 
 // Validar se o evento pertence à organização do usuário (a não ser que seja admin)
-if (!isAdmin && user.role === 'ORGANIZER' && event.tenantId !== user.tenantId) {
+if (!hasTenantAccess(user, event.tenantId)) {
   return Astro.redirect('/painel-organizador');
 }
 

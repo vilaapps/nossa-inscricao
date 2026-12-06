@@ -55,8 +55,12 @@ export class ReceiptService {
 
     const isOwner = registration.userId === user.id;
     const isAdmin = dbUser?.role === 'ADMIN';
+    const isTenantOrganizer =
+      dbUser?.role === 'ORGANIZER' &&
+      Boolean(dbUser.tenantId) &&
+      dbUser.tenantId === registration.tenantId;
 
-    if (!isOwner && !isAdmin) {
+    if (!isOwner && !isAdmin && !isTenantOrganizer) {
       throw new ForbiddenException(
         'Você não tem permissão para acessar o comprovante desta inscrição.',
       );
@@ -89,7 +93,9 @@ export class ReceiptService {
       '';
 
     const webBaseUrl =
-      this.configService.get<string>('WEB_APP_URL') || 'https://syncflow.com';
+      this.configService.get<string>('WEB_APP_URL') ||
+      this.configService.get<string>('WEB_URL') ||
+      'https://nossainscricao.com.br';
     const verificationUrl = `${webBaseUrl}/verificar/${receiptCode}`;
 
     const receiptData: ReceiptData = {

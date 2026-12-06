@@ -1,27 +1,23 @@
 import type { APIRoute } from 'astro';
-import { PrismaClient } from '@prisma/client';
 import { renderReceiptPdf, generateReceiptCode } from '@syncflow/shared';
+import { prisma } from '../../../../lib/server/prisma';
+import {
+  getOrSyncAuthenticatedUser,
+  hasTenantAccess,
+  jsonResponse,
+} from '../../../../lib/server/auth-guard';
 
 export const GET: APIRoute = async ({ params, locals, url }) => {
-  const auth = locals.auth();
-  const userId = auth.userId;
+  const user = await getOrSyncAuthenticatedUser(locals);
 
-  if (!userId) {
-    return new Response(JSON.stringify({ message: 'Não autorizado.' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json' },
-    });
+  if (!user) {
+    return jsonResponse({ message: 'Não autorizado.' }, 401);
   }
 
   const { id } = params;
   if (!id) {
-    return new Response(JSON.stringify({ message: 'ID da inscrição não fornecido.' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return jsonResponse({ message: 'ID da inscrição não fornecido.' }, 400);
   }
-
-  const prisma = new PrismaClient();
 
   try {
     const registration = await prisma.registration.findUnique({
@@ -34,32 +30,26 @@ export const GET: APIRoute = async ({ params, locals, url }) => {
       },
     });
 
-    if (!registration) {
-      await prisma.$disconnect();
-      return new Response(JSON.stringify({ message: 'Inscrição não encontrada.' }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    if (!registration || registration.deletedAt) {
+      return jsonResponse({ message: 'Inscrição não encontrada.' }, 404);
     }
 
-    // Permite que o próprio atleta ou organizadores acessem o comprovante
-    if (registration.userId !== userId) {
-      const user = await prisma.user.findUnique({ where: { id: userId } });
-      if (!user || (user.role !== 'ORGANIZER' && user.role !== 'ADMIN')) {
-        await prisma.$disconnect();
-        return new Response(JSON.stringify({ message: 'Acesso negado.' }), {
-          status: 403,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
+    // Bloqueia IDOR Cross-Tenant: apenas o próprio atleta, ADMIN ou ORGANIZER do MESMO tenant
+    const isOwner = registration.userId === user.id;
+    const isAuthorizedStaff = hasTenantAccess(user, registration.tenantId);
+
+    if (!isOwner && !isAuthorizedStaff) {
+      return jsonResponse({ message: 'Acesso negado.' }, 403);
     }
 
     if (registration.status !== 'CONFIRMED') {
-      await prisma.$disconnect();
-      return new Response(JSON.stringify({ message: 'Comprovante disponível apenas para inscrições confirmadas.' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return jsonResponse(
+        {
+          message:
+            'Comprovante disponível apenas para inscrições confirmadas.',
+        },
+        400,
+      );
     }
 
     let receiptCode = registration.receiptCode;
@@ -71,13 +61,16 @@ export const GET: APIRoute = async ({ params, locals, url }) => {
       });
     }
 
-    await prisma.$disconnect();
-
     const metadata = (registration.metadata as any) || {};
-    const rawShirtSize = metadata.shirtSize || metadata.complementaryData?.shirtSize || null;
-    const athleteCpf = (registration.user as any)?.cpf || metadata.cpf || metadata.complementaryData?.cpf || '';
+    const rawShirtSize =
+      metadata.shirtSize || metadata.complementaryData?.shirtSize || null;
+    const athleteCpf =
+      (registration.user as any)?.cpf ||
+      metadata.cpf ||
+      metadata.complementaryData?.cpf ||
+      '';
 
-    const origin = url.origin || 'https://syncflow.com';
+    const origin = url.origin || 'https://nossainscricao.com.br';
     const pdfBuffer = await renderReceiptPdf({
       receiptCode,
       eventName: registration.event.title,
@@ -100,14 +93,11 @@ export const GET: APIRoute = async ({ params, locals, url }) => {
       headers: {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `inline; filename="comprovante-${receiptCode}.pdf"`,
+        'Cache-Control': 'private, no-store',
       },
     });
   } catch (error) {
-    await prisma.$disconnect();
     console.error('Erro ao gerar comprovante PDF na rota Astro:', error);
-    return new Response(JSON.stringify({ message: 'Erro ao gerar comprovante.' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return jsonResponse({ message: 'Erro ao gerar comprovante.' }, 500);
   }
 };

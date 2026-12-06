@@ -1,24 +1,27 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { PrismaClient } from '@prisma/client';
 import { maskName, maskCpf } from '@syncflow/shared';
+import { prisma } from '../../lib/server/prisma';
 
 const { code } = Astro.params;
 const normalizedCode = (code || '').trim().toUpperCase();
 
-const prisma = new PrismaClient();
+const rawRegistration = normalizedCode
+  ? await prisma.registration.findUnique({
+      where: { receiptCode: normalizedCode },
+      include: {
+        event: true,
+        category: true,
+        batch: true,
+        user: true,
+      },
+    })
+  : null;
 
-const registration = await prisma.registration.findUnique({
-  where: { receiptCode: normalizedCode },
-  include: {
-    event: true,
-    category: true,
-    batch: true,
-    user: true,
-  },
-});
-
-await prisma.$disconnect();
+const registration =
+  rawRegistration && !rawRegistration.deletedAt && !rawRegistration.event.deletedAt
+    ? rawRegistration
+    : null;
 
 const formatDate = (date: Date) => {
   return new Intl.DateTimeFormat('pt-BR', {

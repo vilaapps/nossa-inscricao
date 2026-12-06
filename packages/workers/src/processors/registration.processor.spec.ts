@@ -296,8 +296,8 @@ describe('Registration Processor', () => {
     }));
   });
 
-  // deve aprovar com cartao de credito se fornecido no metadata
-  it('should approve with CREDIT_CARD method when specified in registration metadata', async () => {
+  // deve aprovar com cartao de credito tokenizado (PCI-DSS) se fornecido no metadata
+  it('should approve with CREDIT_CARD token without forwarding PAN or CVV', async () => {
     // Arrange
     const job = createMockJob({
       registrationId: 'reg_1',
@@ -316,18 +316,25 @@ describe('Registration Processor', () => {
       status: 'QUEUED',
       metadata: {
         paymentMethod: 'CREDIT_CARD',
-        cardDetails: {
-          holderName: 'Zezinho Card',
-          number: '1234123412341234',
-          expiryMonth: '10',
-          expiryYear: '2030',
-          ccv: '999',
-        },
+        asaasCustomerId: 'cus_tok_1',
+        creditCardToken: 'tok_pci_safe_999',
+        creditCardBrand: 'VISA',
+        creditCardLast4: '4242',
       },
       user: { email: 'participant@test.com', name: 'Zezinho' },
     };
 
-    vi.mocked(prisma.$transaction).mockImplementation(async (callback) => {
+    const mockRegFallbackBrand = {
+      id: 'reg_2',
+      status: 'QUEUED',
+      metadata: {
+        paymentMethod: 'CREDIT_CARD',
+        creditCardToken: 'tok_no_brand',
+      },
+      user: { email: 'participant@test.com', name: 'Zezinho' },
+    };
+
+    vi.mocked(prisma.$transaction).mockImplementationOnce(async (callback) => {
       const tx = {
         $queryRaw: vi.fn()
           .mockResolvedValueOnce([mockEvent])
@@ -358,22 +365,38 @@ describe('Registration Processor', () => {
       customerEmail: 'participant@test.com',
       customerName: 'Zezinho',
       customerCpf: '',
-      creditCard: {
-        holderName: 'Zezinho Card',
-        number: '1234123412341234',
-        expiryMonth: '10',
-        expiryYear: '2030',
-        ccv: '999',
-      },
-      creditCardHolderInfo: {
-        name: 'Zezinho Card',
-        email: 'participant@test.com',
-        cpfCnpj: '',
-        postalCode: '',
-        phone: '21999999999',
-        addressNumber: 'S/N',
-      },
+      asaasCustomerId: 'cus_tok_1',
+      creditCardToken: 'tok_pci_safe_999',
+      creditCardBrand: 'VISA',
+      creditCardLast4: '4242',
     });
+
+    vi.mocked(prisma.$transaction).mockImplementationOnce(async (callback) => {
+      const tx = {
+        $queryRaw: vi.fn()
+          .mockResolvedValueOnce([mockEvent])
+          .mockResolvedValueOnce([mockCategory])
+          .mockResolvedValueOnce([mockBatch]),
+        registration: {
+          findUnique: vi.fn().mockResolvedValueOnce(mockRegFallbackBrand),
+          update: vi.fn(),
+        },
+        event: { update: vi.fn() },
+        category: { update: vi.fn() },
+        batch: { update: vi.fn() },
+      };
+      return callback(tx as any);
+    });
+
+    await processRegistration(createMockJob({ ...job.data, registrationId: 'reg_2' }));
+    expect(mockQueue.add).toHaveBeenLastCalledWith(
+      'process-payment',
+      expect.objectContaining({
+        creditCardToken: 'tok_no_brand',
+        creditCardBrand: null,
+        creditCardLast4: null,
+      }),
+    );
   });
 
   // deve aplicar desconto de porcentagem do cupom se for valido

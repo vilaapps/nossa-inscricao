@@ -48,9 +48,12 @@ describe('RegistrationsController', () => {
   });
 
   describe('create', () => {
-    it('should invoke service.create with authenticated user id and dto', async () => {
-      // Arrange
-      const mockReq = { user: { id: 'usr_clerk_123' } };
+    it('should invoke service.create with authenticated user id, dto, and client IP', async () => {
+      const mockReq = {
+        user: { id: 'usr_clerk_123' },
+        headers: { 'x-forwarded-for': '198.51.100.5, 10.0.0.1' },
+        ip: '127.0.0.1',
+      };
       const dto = {
         eventId: 'evt_1',
         categoryId: 'cat_1',
@@ -61,29 +64,38 @@ describe('RegistrationsController', () => {
       const mockResponse = { id: 'reg_1', status: 'QUEUED' };
       mockRegistrationsService.create.mockResolvedValueOnce(mockResponse);
 
-      // Act
       const result = await controller.create(mockReq, dto as any);
 
-      // Assert
       expect(registrationsService.create).toHaveBeenCalledWith(
         'usr_clerk_123',
         dto,
+        '198.51.100.5',
       );
       expect(result).toEqual(mockResponse);
+    });
+
+    it('should fallback to req.ip when x-forwarded-for header is absent', async () => {
+      const mockReq = { user: { id: 'usr_clerk_123' }, ip: '127.0.0.1' };
+      mockRegistrationsService.create.mockResolvedValueOnce({ id: 'reg_2' });
+
+      await controller.create(mockReq, { eventId: 'evt_1' } as any);
+
+      expect(registrationsService.create).toHaveBeenCalledWith(
+        'usr_clerk_123',
+        { eventId: 'evt_1' },
+        '127.0.0.1',
+      );
     });
   });
 
   describe('findOne', () => {
     it('should invoke service.findOne with id and authenticated user', async () => {
-      // Arrange
       const mockReq = { user: { id: 'usr_clerk_123' } };
       const mockResponse = { id: 'reg_1', status: 'CONFIRMED' };
       mockRegistrationsService.findOne.mockResolvedValueOnce(mockResponse);
 
-      // Act
       const result = await controller.findOne(mockReq, 'reg_1');
 
-      // Assert
       expect(registrationsService.findOne).toHaveBeenCalledWith(
         'reg_1',
         mockReq.user,
@@ -94,7 +106,6 @@ describe('RegistrationsController', () => {
 
   describe('getReceipt', () => {
     it('should generate receipt and return a StreamableFile with PDF headers', async () => {
-      // Arrange
       const mockReq = { user: { id: 'usr_clerk_123' } };
       const mockRes = { set: jest.fn() };
       const pdfBuffer = Buffer.from('%PDF-dummy-content');
@@ -103,10 +114,8 @@ describe('RegistrationsController', () => {
         filename: 'comprovante-REC-1234.pdf',
       });
 
-      // Act
       const result = await controller.getReceipt(mockReq, 'reg_1', mockRes);
 
-      // Assert
       expect(receiptService.generateReceipt).toHaveBeenCalledWith(
         'reg_1',
         mockReq.user,

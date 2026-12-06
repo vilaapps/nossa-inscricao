@@ -10,7 +10,10 @@ export function getQueue(name: QueueName): Queue {
       connection: redisConnection,
       defaultJobOptions: {
         removeOnComplete: true,
-        removeOnFail: false,
+        removeOnFail: {
+          count: 50,
+          age: 86400,
+        },
       },
     });
   }
@@ -20,8 +23,7 @@ export function getQueue(name: QueueName): Queue {
 export async function closeAllQueues(): Promise<void> {
   const activeQueues = Object.values(queues);
   await Promise.all(activeQueues.map((queue) => queue.close()));
-  
-  // Limpa o cache após fechar
+
   for (const key of Object.keys(queues)) {
     delete queues[key as QueueName];
   }

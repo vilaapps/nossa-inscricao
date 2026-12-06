@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { marked } from "marked";
 import { uploadFileToSupabase } from "../../lib/upload-helper";
 import { validateEventPayload, validateBatchPlan, sanitizeGoogleMapsEmbedUrl, sanitizeYouTubeEmbedUrl } from "@syncflow/shared";
+import SafeMarkdownPreview from "./SafeMarkdownPreview";
 
 interface BatchField {
   id?: string;
@@ -26,7 +26,7 @@ interface CategoryField {
 
 const AVAILABLE_KIT_SIZES = ['PP', 'P', 'M', 'G', 'GG', 'XGG'];
 
-export default function NewEventForm() {
+export default function NewEventForm({ isAdmin = false }: { isAdmin?: boolean }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [date, setDate] = useState("");
@@ -215,7 +215,7 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
       registrationOpensAt: registrationOpensAt || null,
       hasKit,
       kitSizes,
-      adminFeeRate: adminFeeRate !== '' ? Number(adminFeeRate) : null,
+      adminFeeRate: isAdmin && adminFeeRate !== '' ? Number(adminFeeRate) : null,
     });
 
     if (!payloadValidation.valid) {
@@ -301,7 +301,7 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
           registrationOpensAt: registrationOpensAt || null,
           availableSlots: Number(availableSlots),
           eventType,
-          adminFeeRate: adminFeeRate !== '' ? Number(adminFeeRate) : null,
+          ...(isAdmin ? { adminFeeRate: adminFeeRate !== '' ? Number(adminFeeRate) : null } : {}),
           hasKit,
           kitSizes: hasKit ? kitSizes : [],
           location: location || null,
@@ -404,11 +404,10 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
           </div>
 
           {showDescriptionPreview ? (
-            <div
+            <SafeMarkdownPreview
+              markdown={description}
+              emptyText="Nenhuma descrição inserida."
               className="w-full bg-surface border border-ink-muted/20 p-4 min-h-[7rem] max-h-64 overflow-y-auto text-ink text-xs md:text-sm font-sans leading-relaxed markdown-body"
-              dangerouslySetInnerHTML={{
-                __html: marked.parse(description || "Nenhuma descrição inserida.", { breaks: true }) as string,
-              }}
             />
           ) : (
             <textarea
@@ -484,7 +483,7 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className={`grid grid-cols-1 ${isAdmin ? "md:grid-cols-2" : ""} gap-4`}>
           <div className="space-y-2">
             <label
               htmlFor="slots"
@@ -503,28 +502,30 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
             />
           </div>
 
-          <div className="space-y-2">
-            <label
-              htmlFor="adminFeeRate"
-              className="text-xs md:text-sm uppercase block tracking-wider font-semibold text-ink"
-            >
-              Taxa Administrativa (%) — Opcional
-            </label>
-            <input
-              type="number"
-              id="adminFeeRate"
-              min="0"
-              max="100"
-              step="0.1"
-              placeholder="Padrão do tenant (digite 0 para isentar)"
-              value={adminFeeRate}
-              onChange={(e) => setAdminFeeRate(e.target.value)}
-              className="w-full bg-surface border border-ink-muted/30 text-ink text-sm px-4 py-3 outline-none focus:border-accent transition-colors placeholder:text-ink-muted/40"
-            />
-            <span className="text-[10px] text-ink-muted block">
-              Se preenchido com 0%, nenhuma taxa administrativa será repassada aos participantes.
-            </span>
-          </div>
+          {isAdmin && (
+            <div className="space-y-2">
+              <label
+                htmlFor="adminFeeRate"
+                className="text-xs md:text-sm uppercase block tracking-wider font-semibold text-ink"
+              >
+                Taxa Administrativa (%) — Exclusivo Admin
+              </label>
+              <input
+                type="number"
+                id="adminFeeRate"
+                min="0"
+                max="100"
+                step="0.1"
+                placeholder="Padrão do tenant (digite 0 para isentar)"
+                value={adminFeeRate}
+                onChange={(e) => setAdminFeeRate(e.target.value)}
+                className="w-full bg-surface border border-ink-muted/30 text-ink text-sm px-4 py-3 outline-none focus:border-accent transition-colors placeholder:text-ink-muted/40"
+              />
+              <span className="text-[10px] text-ink-muted block">
+                Se preenchido com 0%, nenhuma taxa administrativa será repassada aos participantes.
+              </span>
+            </div>
+          )}
         </div>
 
         {/* CONFIGURAÇÃO DE KIT / CAMISETA */}
@@ -642,7 +643,7 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
                 Selecionar
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
@@ -676,7 +677,7 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
                 Selecionar
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
@@ -770,9 +771,10 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
               </div>
 
               {showMarkdownPreview ? (
-                <div
+                <SafeMarkdownPreview
+                  markdown={contractText}
+                  emptyText="Nenhum texto inserido."
                   className="w-full bg-surface border border-ink-muted/20 p-4 max-h-64 overflow-y-auto text-ink text-xs font-sans markdown-body"
-                  dangerouslySetInnerHTML={{ __html: marked.parse(contractText || 'Nenhum texto inserido.') }}
                 />
               ) : (
                 <textarea

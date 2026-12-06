@@ -1,116 +1,62 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { PrismaClient } from '@prisma/client';
+import { effectiveFeeRate } from '@syncflow/shared';
+import { prisma } from '../../lib/server/prisma';
+import { getOrSyncAuthenticatedUser } from '../../lib/server/auth-guard';
 
-// Obter sessao do Clerk
-const auth = Astro.locals.auth();
-const userId = auth.userId;
+const user = await getOrSyncAuthenticatedUser(Astro.locals);
 
-if (!userId) {
-  return Astro.redirect('/');
-}
-
-const prisma = new PrismaClient();
-
-// Buscar usuario no banco local para verificar role e tenant
-let user = await prisma.user.findUnique({
-  where: { id: userId },
-});
-
-// Se o usuário não existir localmente, criamos o cadastro inicial como PARTICIPANT ou ADMIN
 if (!user) {
-  const clerkUser = await Astro.locals.currentUser();
-  if (!clerkUser) {
-    await prisma.$disconnect();
-    return Astro.redirect('/');
-  }
-  const email = clerkUser.emailAddresses[0]?.emailAddress || '';
-  const name = clerkUser.firstName ? `${clerkUser.firstName} ${clerkUser.lastName || ''}`.trim() : '';
-  
-  const isSuperAdmin = email === 'nossainscricao@gmail.com';
-  
-  if (isSuperAdmin) {
-    await prisma.tenant.upsert({
-      where: { id: 'tenant-platform' },
-      update: {},
-      create: {
-        id: 'tenant-platform',
-        name: 'Plataforma Nossa Inscrição',
-        commissionRate: 10.00,
-      }
-    });
-
-    user = await prisma.user.create({
-      data: {
-        id: userId,
-        email,
-        name,
-        role: 'ADMIN',
-        tenantId: 'tenant-platform',
-      }
-    });
-  } else {
-    user = await prisma.user.create({
-      data: {
-        id: userId,
-        email,
-        name,
-        role: 'PARTICIPANT',
-      }
-    });
-  }
-}
-
-// Auto-promoção do Super Admin se necessário
-if (user.email === 'nossainscricao@gmail.com' && user.role !== 'ADMIN') {
-  user = await prisma.user.update({
-    where: { id: user.id },
-    data: { role: 'ADMIN' },
-  });
+  return Astro.redirect('/');
 }
 
 // Apenas ADMIN pode acessar esta rota — redirecionar outros roles
 if (user.role !== 'ADMIN') {
-  await prisma.$disconnect();
   return Astro.redirect('/painel-organizador');
 }
 
-let events: any[] = [];
-let pendingEvents: any[] = [];
-let allTenants: any[] = [];
-
-// Super Admin: Buscar todos os eventos
-events = await prisma.event.findMany({
+// Super Admin: Buscar todos os eventos ativos (não excluídos via soft delete)
+const events = await prisma.event.findMany({
+  where: { deletedAt: null },
   include: {
     tenant: true,
     categories: true,
     batches: true,
     registrations: {
+      where: { deletedAt: null },
       include: {
         payment: true,
-      }
-    }
-  }
+      },
+    },
+  },
 });
 
 // Eventos pendentes de aprovação
-pendingEvents = await prisma.event.findMany({
-  where: { status: 'DRAFT' },
+const pendingEvents = await prisma.event.findMany({
+  where: { status: 'DRAFT', deletedAt: null },
   include: {
     tenant: true,
-  }
+  },
+});
+
+// Solicitações pendentes de novos organizadores
+const pendingOrganizers = await prisma.organizerRequest.findMany({
+  where: { status: 'PENDING' },
+  include: {
+    user: true,
+  },
+  orderBy: { createdAt: 'asc' },
 });
 
 // Todos os tenants cadastrados
-allTenants = await prisma.tenant.findMany({
+const allTenants = await prisma.tenant.findMany({
+  where: { deletedAt: null },
   include: {
     users: {
-      where: { role: 'ORGANIZER' }
-    }
-  }
+      where: { role: 'ORGANIZER', deletedAt: null },
+    },
+  },
 });
-
-await prisma.$disconnect();
 
 // --- Cálculos Estatísticos para Super Admin ---
 let adminStats = {
@@ -121,17 +67,16 @@ let adminStats = {
   activeEventsCount: 0,
 };
 
-events.forEach(event => {
+events.forEach((event) => {
   if (event.status === 'PUBLISHED') {
     adminStats.activeEventsCount++;
   }
-  const rate = Number(event.tenant?.commissionRate || 10) / 100;
+  const rate = effectiveFeeRate(event, event.tenant) / 100;
   event.registrations.forEach((reg: any) => {
     adminStats.totalRegistrationsGlobal++;
     if (reg.paymentStatus === 'PAID' || reg.status === 'CONFIRMED') {
       const val = Number(reg.amountPaid);
       adminStats.totalRevenueGlobal += val;
-      // Taxa administrativa adicionada no preço: parcela da plataforma = val - (val / (1 + rate))
       const subtotal = val / (1 + rate);
       adminStats.totalCommissionsGlobal += (val - subtotal);
       adminStats.confirmedRegistrationsGlobal++;
@@ -194,6 +139,69 @@ events.forEach(event => {
         <div class="text-[11px] text-ink-muted uppercase mt-2">Competições ativas no ar</div>
         <div class="absolute top-0 right-0 w-3 h-3 border-t border-r border-ink-muted/20"></div>
       </div>
+    </div>
+
+    <!-- Área de Moderação de Novos Organizadores -->
+    <div class="space-y-6">
+      <h3 class="font-heading text-lg font-bold text-ink uppercase tracking-wider border-b border-ink-muted/20 pb-4 flex items-center gap-2">
+        <span>Moderação de Novos Organizadores</span>
+        {pendingOrganizers.length > 0 && (
+          <span class="bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs px-2.5 py-0.5 font-mono tracking-normal animate-pulse font-bold">
+            {pendingOrganizers.length} Pendentes
+          </span>
+        )}
+      </h3>
+
+      {pendingOrganizers.length === 0 ? (
+        <div class="bg-surface-alt border border-ink-muted/20 p-8 text-center text-ink-muted uppercase shadow-sm">
+          Nenhuma solicitação de parceria aguardando análise no momento.
+        </div>
+      ) : (
+        <div class="border border-ink-muted/20 overflow-x-auto shadow-sm">
+          <table class="w-full text-left border-collapse font-mono">
+            <thead>
+              <tr class="bg-surface text-ink-muted border-b border-ink-muted/20 text-xs uppercase tracking-wider">
+                <th class="p-4">Organização Solicitada</th>
+                <th class="p-4">CPF / CNPJ</th>
+                <th class="p-4">Responsável / E-mail Verificado</th>
+                <th class="p-4">Solicitado em</th>
+                <th class="p-4 text-center">Ações</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-ink-muted/10 bg-surface-alt text-xs">
+              {pendingOrganizers.map((req) => (
+                <tr class="hover:bg-surface/50 transition-colors">
+                  <td class="p-4 font-bold text-ink uppercase">{req.organizationName}</td>
+                  <td class="p-4 text-ink font-semibold">{req.cpfCnpj}</td>
+                  <td class="p-4 text-ink-muted">
+                    <div class="text-ink font-semibold uppercase">{req.user.name || 'Sem nome'}</div>
+                    <div class="text-[11px]">{req.user.email}</div>
+                  </td>
+                  <td class="p-4 text-ink-muted">
+                    {new Date(req.createdAt).toLocaleString('pt-BR')}
+                  </td>
+                  <td class="p-4 text-center">
+                    <div class="flex items-center justify-center gap-2">
+                      <button
+                        onclick={`aprovarOrganizador('${req.id}')`}
+                        class="bg-emerald-500 hover:bg-emerald-600 text-black text-xs uppercase px-4 py-2 font-extrabold tracking-wider transition-colors cursor-pointer"
+                      >
+                        Aprovar Parceiro
+                      </button>
+                      <button
+                        onclick={`reprovarOrganizador('${req.id}')`}
+                        class="bg-red-500 hover:bg-red-600 text-white text-xs uppercase px-4 py-2 font-extrabold tracking-wider transition-colors cursor-pointer"
+                      >
+                        Reprovar
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
 
     <!-- Área de Moderação de Eventos Pendentes -->
@@ -394,6 +402,57 @@ events.forEach(event => {
 
   <!-- Scripts de Ação do Administrador -->
   <script is:inline>
+    async function aprovarOrganizador(requestId) {
+      if (!await window.cyberConfirm('Deseja aprovar esta organização e promover o usuário a Organizador?')) return;
+
+      try {
+        const response = await fetch('/api/admin/organizadores/aprovar', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ requestId }),
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.message || 'Erro ao aprovar organizador.');
+        }
+
+        await window.cyberAlert('Parceiro aprovado e organização criada com sucesso!');
+        window.location.reload();
+      } catch (err) {
+        await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
+      }
+    }
+
+    async function reprovarOrganizador(requestId) {
+      const reason = await window.cyberPrompt('Qual o motivo da reprovação desta solicitação? (O solicitante verá esta mensagem)');
+      if (!reason) return;
+
+      try {
+        const response = await fetch('/api/admin/organizadores/reprovar', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ requestId, reason }),
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.message || 'Erro ao reprovar organizador.');
+        }
+
+        await window.cyberAlert('Solicitação de parceria reprovada.');
+        window.location.reload();
+      } catch (err) {
+        await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
+      }
+    }
+
     async function aprovarEvento(eventId) {
       if (!await window.cyberConfirm('Deseja realmente aprovar este evento para publicação?')) return;
       

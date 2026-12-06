@@ -234,14 +234,16 @@ describe('Email Processor', () => {
       expect(html).toContain('Evento');
     });
 
-    it('should customize message for free event in REGISTRATION_CONFIRMED', () => {
-      const html = buildHtmlTemplate('REGISTRATION_CONFIRMED', 'Confirmado', {
-        userName: 'Maria',
+    it('should customize message for free event in REGISTRATION_CONFIRMED and escape HTML injection', () => {
+      const html = buildHtmlTemplate('REGISTRATION_CONFIRMED', 'Confirmado <script>', {
+        userName: 'Maria <a href="https://evil.com">Phish</a>',
         eventName: 'Corrida Gratuita',
         isFree: 'true',
       });
       expect(html).toContain('está oficialmente <strong>CONFIRMADA</strong>!');
       expect(html).not.toContain('Seu pagamento foi confirmado');
+      expect(html).toContain('&lt;a href=&quot;https://evil.com&quot;&gt;');
+      expect(html).not.toContain('<script>');
     });
   });
 

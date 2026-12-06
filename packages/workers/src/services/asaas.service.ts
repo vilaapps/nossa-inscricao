@@ -10,6 +10,7 @@ export interface AsaasPaymentInput {
   value: number;
   dueDate: string;
   externalReference?: string;
+  creditCardToken?: string;
   creditCard?: {
     holderName: string;
     number: string;
@@ -31,11 +32,14 @@ export class AsaasService {
   private readonly baseUrl: string;
   private readonly globalApiKey: string;
 
-  constructor(apiKey?: string, isProduction: boolean = false) {
+  constructor(
+    apiKey?: string,
+    isProduction: boolean = process.env.ASAAS_ENVIRONMENT === 'production',
+  ) {
     this.baseUrl = isProduction
       ? 'https://api.asaas.com/v3'
       : 'https://api-sandbox.asaas.com/v3';
-    
+
     let key = apiKey ?? process.env.ASAAS_API_KEY ?? '';
     if (key.startsWith('$$')) {
       key = key.slice(1);
@@ -50,15 +54,19 @@ export class AsaasService {
     }
     return {
       'Content-Type': 'application/json',
-      'access_token': key,
+      access_token: key,
     };
   }
 
   // Busca um cliente existente no Asaas pelo CPF/CNPJ ou Email
-  async findCustomer(cpfCnpj: string, email?: string, customApiKey?: string): Promise<string | null> {
+  async findCustomer(
+    cpfCnpj: string,
+    email?: string,
+    customApiKey?: string,
+  ): Promise<string | null> {
     const cleanCpfCnpj = cpfCnpj ? cpfCnpj.replace(/\D/g, '') : '';
     let url = `${this.baseUrl}/customers`;
-    
+
     if (cleanCpfCnpj) {
       url += `?cpfCnpj=${cleanCpfCnpj}`;
     } else if (email) {
@@ -89,7 +97,10 @@ export class AsaasService {
   }
 
   // Cria um cliente no gateway do Asaas
-  async createCustomer(input: AsaasCustomerInput, customApiKey?: string): Promise<string> {
+  async createCustomer(
+    input: AsaasCustomerInput,
+    customApiKey?: string,
+  ): Promise<string> {
     const response = await fetch(`${this.baseUrl}/customers`, {
       method: 'POST',
       headers: this.getHeaders(customApiKey),
@@ -102,15 +113,20 @@ export class AsaasService {
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`Failed to create Asaas customer: ${response.statusText} - ${errorText}`);
+      throw new Error(
+        `Failed to create Asaas customer: ${response.statusText} - ${errorText}`,
+      );
     }
 
     const data: any = await response.json();
     return data.id;
   }
 
-  // Cria uma cobrança (PIX ou Cartão de Crédito)
-  async createPayment(input: AsaasPaymentInput, customApiKey?: string): Promise<any> {
+  // Cria uma cobrança (PIX ou Cartão de Crédito via Token PCI-DSS)
+  async createPayment(
+    input: AsaasPaymentInput,
+    customApiKey?: string,
+  ): Promise<any> {
     const body: any = {
       customer: input.customerId,
       billingType: input.billingType,
@@ -120,11 +136,16 @@ export class AsaasService {
     };
 
     if (input.billingType === 'CREDIT_CARD') {
-      if (!input.creditCard || !input.creditCardHolderInfo) {
-        throw new Error('Credit card details are required for CREDIT_CARD billing type');
+      if (input.creditCardToken) {
+        body.creditCardToken = input.creditCardToken;
+      } else if (input.creditCard && input.creditCardHolderInfo) {
+        body.creditCard = input.creditCard;
+        body.creditCardHolderInfo = input.creditCardHolderInfo;
+      } else {
+        throw new Error(
+          'Credit card token or details are required for CREDIT_CARD billing type',
+        );
       }
-      body.creditCard = input.creditCard;
-      body.creditCardHolderInfo = input.creditCardHolderInfo;
     }
 
     const response = await fetch(`${this.baseUrl}/payments`, {
@@ -135,22 +156,32 @@ export class AsaasService {
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`Failed to create Asaas payment: ${response.statusText} - ${errorText}`);
+      throw new Error(
+        `Failed to create Asaas payment: ${response.statusText} - ${errorText}`,
+      );
     }
 
     return response.json();
   }
 
   // Retorna os dados de copia-e-cola e expiração do PIX
-  async getPixQrCode(paymentId: string, customApiKey?: string): Promise<{ payload: string; expirationDate: string }> {
-    const response = await fetch(`${this.baseUrl}/payments/${paymentId}/pixQrCode`, {
-      method: 'GET',
-      headers: this.getHeaders(customApiKey),
-    });
+  async getPixQrCode(
+    paymentId: string,
+    customApiKey?: string,
+  ): Promise<{ payload: string; expirationDate: string }> {
+    const response = await fetch(
+      `${this.baseUrl}/payments/${encodeURIComponent(paymentId)}/pixQrCode`,
+      {
+        method: 'GET',
+        headers: this.getHeaders(customApiKey),
+      },
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`Failed to retrieve Asaas PIX details: ${response.statusText} - ${errorText}`);
+      throw new Error(
+        `Failed to retrieve Asaas PIX details: ${response.statusText} - ${errorText}`,
+      );
     }
 
     const data: any = await response.json();
@@ -162,32 +193,47 @@ export class AsaasService {
 
   // Cancela/exclui uma cobrança pendente
   async deletePayment(paymentId: string, customApiKey?: string): Promise<void> {
-    const response = await fetch(`${this.baseUrl}/payments/${paymentId}`, {
-      method: 'DELETE',
-      headers: this.getHeaders(customApiKey),
-    });
+    const response = await fetch(
+      `${this.baseUrl}/payments/${encodeURIComponent(paymentId)}`,
+      {
+        method: 'DELETE',
+        headers: this.getHeaders(customApiKey),
+      },
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`Failed to delete Asaas payment: ${response.statusText} - ${errorText}`);
+      throw new Error(
+        `Failed to delete Asaas payment: ${response.statusText} - ${errorText}`,
+      );
     }
   }
 
   // Estorna um pagamento já efetuado
-  async refundPayment(paymentId: string, value?: number, description?: string, customApiKey?: string): Promise<any> {
+  async refundPayment(
+    paymentId: string,
+    value?: number,
+    description?: string,
+    customApiKey?: string,
+  ): Promise<any> {
     const body: any = {};
     if (value) body.value = value;
     if (description) body.description = description;
 
-    const response = await fetch(`${this.baseUrl}/payments/${paymentId}/refund`, {
-      method: 'POST',
-      headers: this.getHeaders(customApiKey),
-      body: Object.keys(body).length > 0 ? JSON.stringify(body) : undefined,
-    });
+    const response = await fetch(
+      `${this.baseUrl}/payments/${encodeURIComponent(paymentId)}/refund`,
+      {
+        method: 'POST',
+        headers: this.getHeaders(customApiKey),
+        body: Object.keys(body).length > 0 ? JSON.stringify(body) : undefined,
+      },
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`Failed to refund Asaas payment: ${response.statusText} - ${errorText}`);
+      throw new Error(
+        `Failed to refund Asaas payment: ${response.statusText} - ${errorText}`,
+      );
     }
 
     return response.json();

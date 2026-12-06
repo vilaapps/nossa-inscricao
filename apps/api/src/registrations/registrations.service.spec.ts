@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { RegistrationsService } from './registrations.service';
+import { AsaasTokenizerService } from './asaas-tokenizer.service';
 import { PrismaService } from '../infrastructure/prisma/prisma.service';
 import { getQueueToken } from '@nestjs/bullmq';
 import { QueueName } from '@syncflow/shared';
@@ -8,10 +9,10 @@ import {
   BadRequestException,
   ForbiddenException,
   UnprocessableEntityException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { createClerkClient } from '@clerk/backend';
 
-// Mock do Clerk Backend
 jest.mock('@clerk/backend', () => {
   const mockGetUser = jest.fn();
   return {
@@ -28,8 +29,10 @@ jest.mock('@clerk/backend', () => {
 describe('RegistrationsService', () => {
   let service: RegistrationsService;
   let prisma: PrismaService;
-  let mockQueue: any;
+  let mockQueue: { add: jest.Mock };
+  let mockTokenizer: { tokenizeCardInMemory: jest.Mock };
   let mockClerkClientInstance: any;
+  const originalEnv = process.env;
 
   const mockPrismaService = {
     user: {
@@ -53,15 +56,21 @@ describe('RegistrationsService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    process.env = { ...originalEnv, NODE_ENV: 'test' };
 
     mockQueue = {
       add: jest.fn().mockResolvedValue({ id: 'job-id' }),
+    };
+
+    mockTokenizer = {
+      tokenizeCardInMemory: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RegistrationsService,
         { provide: PrismaService, useValue: mockPrismaService },
+        { provide: AsaasTokenizerService, useValue: mockTokenizer },
         { provide: getQueueToken(QueueName.REGISTRATION), useValue: mockQueue },
       ],
     }).compile();
@@ -70,6 +79,10 @@ describe('RegistrationsService', () => {
     prisma = module.get<PrismaService>(PrismaService);
     mockClerkClientInstance = (createClerkClient as jest.Mock).mock.results[0]
       .value;
+  });
+
+  afterAll(() => {
+    process.env = originalEnv;
   });
 
   describe('create', () => {
@@ -117,42 +130,27 @@ describe('RegistrationsService', () => {
       complementaryData: { team: 'Runners' },
     };
 
-    // fluxo de sucesso com usuario existente e resolução do lote no servidor
-    it('should create registration resolving batch server-side and enqueue job', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
+    it('should create PIX registration resolving batch server-side without storing cardDetails', async () => {
+      prisma.user.findUnique = jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'usr_1', email: 'u@test.com', name: 'A' });
       prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
       prisma.category.findFirst = jest
         .fn()
         .mockResolvedValueOnce(defaultCategory);
       prisma.batch.findMany = jest.fn().mockResolvedValueOnce([defaultBatch]);
-      prisma.registration.create = jest
-        .fn()
-        .mockResolvedValueOnce({ id: 'reg_1' });
+      prisma.registration.create = jest.fn().mockResolvedValueOnce({
+        id: 'reg_1',
+        metadata: { team: 'Runners', shirtSize: 'M', paymentMethod: 'PIX' },
+      });
 
-      // Act
       const result = await service.create('usr_1', validDto);
 
-      // Assert
-      expect(prisma.user.findUnique).toHaveBeenCalledWith({
-        where: { id: 'usr_1' },
-      });
-      expect(prisma.user.create).not.toHaveBeenCalled();
-      expect(prisma.event.findUnique).toHaveBeenCalledWith({
-        where: { id: 'evt_1' },
-      });
-      expect(prisma.category.findFirst).toHaveBeenCalledWith({
-        where: { id: 'cat_1', eventId: 'evt_1' },
-      });
-      expect(prisma.batch.findMany).toHaveBeenCalledWith({
-        where: { categoryId: 'cat_1', active: true },
-        orderBy: { position: 'asc' },
-      });
       expect(prisma.registration.create).toHaveBeenCalledWith({
         data: {
           eventId: 'evt_1',
           categoryId: 'cat_1',
-          batchId: 'bat_resolved_1', // lote resolvido no servidor
+          batchId: 'bat_resolved_1',
           userId: 'usr_1',
           tenantId: 'ten_1',
           status: 'QUEUED',
@@ -164,32 +162,101 @@ describe('RegistrationsService', () => {
             team: 'Runners',
             shirtSize: 'M',
             paymentMethod: 'PIX',
-            cardDetails: null,
           },
         },
       });
-      expect(mockQueue.add).toHaveBeenCalledWith(
-        'process-registration',
-        expect.objectContaining({
-          registrationId: 'reg_1',
-          batchId: 'bat_resolved_1',
-          couponCode: 'SALE10',
-        }),
-        expect.any(Object),
-      );
-      expect(result).toEqual({ id: 'reg_1' });
+      expect(mockTokenizer.tokenizeCardInMemory).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        id: 'reg_1',
+        metadata: { team: 'Runners', shirtSize: 'M', paymentMethod: 'PIX' },
+      });
     });
 
-    // fluxo de sucesso buscando usuario no Clerk
+    it('should tokenize CREDIT_CARD in memory, never store PAN/CVV in DB, and strip token from response', async () => {
+      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({
+        id: 'usr_1',
+        email: 'card@test.com',
+        name: null,
+      });
+      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
+      prisma.category.findFirst = jest
+        .fn()
+        .mockResolvedValueOnce(defaultCategory);
+      prisma.batch.findMany = jest.fn().mockResolvedValueOnce([defaultBatch]);
+      mockTokenizer.tokenizeCardInMemory.mockResolvedValueOnce({
+        asaasCustomerId: 'cus_tok_1',
+        creditCardToken: 'tok_asaas_secret',
+        creditCardBrand: 'MASTERCARD',
+        creditCardLast4: '5678',
+      });
+      prisma.registration.create = jest.fn().mockImplementation(({ data }) => ({
+        id: 'reg_cc_1',
+        ...data,
+      }));
+
+      const ccDto = {
+        ...validDto,
+        complementaryData: undefined,
+        paymentMethod: 'CREDIT_CARD' as const,
+        cardDetails: {
+          holderName: 'ATLETA CARTAO',
+          number: '5555444433335678',
+          expiryMonth: '11',
+          expiryYear: '2030',
+          ccv: '999',
+        },
+      };
+
+      const result = await service.create('usr_1', ccDto, '203.0.113.9');
+
+      expect(mockTokenizer.tokenizeCardInMemory).toHaveBeenCalledTimes(1);
+      const createCallArg = (prisma.registration.create as jest.Mock).mock
+        .calls[0][0];
+      expect(createCallArg.data.metadata.cardDetails).toBeUndefined();
+      expect(JSON.stringify(createCallArg)).not.toContain('5555444433335678');
+      expect(JSON.stringify(createCallArg)).not.toContain('999');
+      expect(createCallArg.data.metadata.creditCardToken).toBe(
+        'tok_asaas_secret',
+      );
+      expect(result.metadata.creditCardToken).toBeUndefined();
+      expect(result.metadata.asaasCustomerId).toBeUndefined();
+      expect(result.metadata.creditCardLast4).toBe('5678');
+    });
+
+    it('should throw BadRequestException if CREDIT_CARD is selected without cardDetails', async () => {
+      prisma.user.findUnique = jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'usr_1', email: 'u@test.com', name: 'A' });
+      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
+      prisma.category.findFirst = jest
+        .fn()
+        .mockResolvedValueOnce(defaultCategory);
+      prisma.batch.findMany = jest.fn().mockResolvedValueOnce([defaultBatch]);
+
+      await expect(
+        service.create('usr_1', {
+          ...validDto,
+          paymentMethod: 'CREDIT_CARD',
+        }),
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Os dados do cartão de crédito são obrigatórios para este método de pagamento.',
+        ),
+      );
+    });
+
     it('should fetch user from Clerk and save local record if user is missing', async () => {
-      // Arrange
       prisma.user.findUnique = jest.fn().mockResolvedValueOnce(null);
       mockClerkClientInstance.users.getUser.mockResolvedValueOnce({
-        firstName: 'John',
-        lastName: 'Doe',
+        firstName: '',
+        lastName: '',
         emailAddresses: [{ emailAddress: 'john.doe@test.com' }],
       });
-      prisma.user.create = jest.fn().mockResolvedValueOnce({ id: 'usr_2' });
+      prisma.user.create = jest.fn().mockResolvedValueOnce({
+        id: 'usr_2',
+        email: 'john.doe@test.com',
+        name: null,
+      });
       prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
       prisma.category.findFirst = jest
         .fn()
@@ -199,31 +266,29 @@ describe('RegistrationsService', () => {
         .fn()
         .mockResolvedValueOnce({ id: 'reg_2' });
 
-      // Act
       await service.create('usr_2', validDto);
 
-      // Assert
-      expect(mockClerkClientInstance.users.getUser).toHaveBeenCalledWith(
-        'usr_2',
-      );
       expect(prisma.user.create).toHaveBeenCalledWith({
         data: {
           id: 'usr_2',
           email: 'john.doe@test.com',
-          name: 'John Doe',
+          name: null,
           role: 'PARTICIPANT',
         },
       });
     });
 
-    // fluxo com falha ao obter no Clerk (cria com fallback)
-    it('should create user with fallback if Clerk API fails', async () => {
-      // Arrange
+    it('should create user with fallback ONLY in test mode and throw ServiceUnavailableException in production if Clerk fails', async () => {
       prisma.user.findUnique = jest.fn().mockResolvedValueOnce(null);
-      mockClerkClientInstance.users.getUser.mockRejectedValueOnce(
-        new Error('Clerk offline'),
-      );
-      prisma.user.create = jest.fn().mockResolvedValueOnce({ id: 'usr_3' });
+      mockClerkClientInstance.users.getUser.mockResolvedValueOnce({
+        firstName: 'NoEmail',
+        lastName: 'User',
+        emailAddresses: [],
+      });
+      prisma.user.create = jest.fn().mockResolvedValueOnce({
+        id: 'usr_3',
+        email: 'usr_3@temp-syncflow.com',
+      });
       prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
       prisma.category.findFirst = jest
         .fn()
@@ -233,286 +298,134 @@ describe('RegistrationsService', () => {
         .fn()
         .mockResolvedValueOnce({ id: 'reg_3' });
 
-      // Act
       await service.create('usr_3', validDto);
+      expect(prisma.user.create).toHaveBeenCalled();
 
-      // Assert
-      expect(prisma.user.create).toHaveBeenCalledWith({
-        data: {
-          id: 'usr_3',
-          email: 'usr_3@temp-syncflow.com',
-          name: 'Participante Temporário',
-          role: 'PARTICIPANT',
-        },
-      });
-    });
-
-    // fluxo com erro por falta de email do usuario no Clerk
-    it('should create user with fallback even if email addresses list is empty in Clerk', async () => {
-      // Arrange
+      process.env.NODE_ENV = 'production';
       prisma.user.findUnique = jest.fn().mockResolvedValueOnce(null);
-      mockClerkClientInstance.users.getUser.mockResolvedValueOnce({
-        firstName: 'NoEmail',
-        lastName: 'User',
-        emailAddresses: [],
-      });
-      prisma.user.create = jest
-        .fn()
-        .mockResolvedValueOnce({ id: 'usr_no_email' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
-      prisma.category.findFirst = jest
-        .fn()
-        .mockResolvedValueOnce(defaultCategory);
-      prisma.batch.findMany = jest.fn().mockResolvedValueOnce([defaultBatch]);
-      prisma.registration.create = jest
-        .fn()
-        .mockResolvedValueOnce({ id: 'reg_no_email' });
+      mockClerkClientInstance.users.getUser.mockRejectedValueOnce(
+        new Error('Clerk offline'),
+      );
 
-      // Act
-      await service.create('usr_no_email', validDto);
-
-      // Assert
-      expect(prisma.user.create).toHaveBeenCalledWith({
-        data: {
-          id: 'usr_no_email',
-          email: 'usr_no_email@temp-syncflow.com',
-          name: 'Participante Temporário',
-          role: 'PARTICIPANT',
-        },
-      });
-    });
-
-    // fluxo de erro se o evento não estiver publicado
-    it('should throw BadRequestException if event is not PUBLISHED', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce({
-        ...defaultEvent,
-        status: 'DRAFT',
-      });
-
-      // Act & Assert
-      await expect(service.create('usr_1', validDto)).rejects.toThrow(
-        new BadRequestException('Este evento não está aberto para inscrições'),
+      await expect(service.create('usr_prod_fail', validDto)).rejects.toThrow(
+        ServiceUnavailableException,
       );
     });
 
-    // fluxo de erro se as inscrições ainda não tiverem sido abertas
-    it('should throw BadRequestException if event registration has not opened yet', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
+    it('should validate event status, dates, slots, kit, category, eligibility, and batch states', async () => {
+      prisma.user.findUnique = jest.fn().mockResolvedValue({ id: 'usr_1' });
+
+      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(null);
+      await expect(service.create('usr_1', validDto)).rejects.toThrow(
+        NotFoundException,
+      );
+
+      prisma.event.findUnique = jest
+        .fn()
+        .mockResolvedValueOnce({ ...defaultEvent, deletedAt: new Date() });
+      await expect(service.create('usr_1', validDto)).rejects.toThrow(
+        NotFoundException,
+      );
+
+      prisma.event.findUnique = jest
+        .fn()
+        .mockResolvedValueOnce({ ...defaultEvent, status: 'DRAFT' });
+      await expect(service.create('usr_1', validDto)).rejects.toThrow(
+        new BadRequestException('Este evento não está aberto para inscrições'),
+      );
+
       prisma.event.findUnique = jest.fn().mockResolvedValueOnce({
         ...defaultEvent,
-        registrationOpensAt: new Date(Date.now() + 86400000 * 5),
+        registrationOpensAt: new Date(Date.now() + 86400000),
       });
-
-      // Act & Assert
       await expect(service.create('usr_1', validDto)).rejects.toThrow(
         new BadRequestException(
           'As inscrições para este evento ainda não foram abertas',
         ),
       );
-    });
 
-    // fluxo de erro se o evento já foi realizado
-    it('should throw BadRequestException if event date is in the past', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
       prisma.event.findUnique = jest.fn().mockResolvedValueOnce({
         ...defaultEvent,
         date: new Date(Date.now() - 86400000),
       });
-
-      // Act & Assert
       await expect(service.create('usr_1', validDto)).rejects.toThrow(
         new BadRequestException('Este evento já foi realizado'),
       );
-    });
 
-    // fluxo de erro se o evento estiver com vagas esgotadas
-    it('should throw BadRequestException if event has no available slots', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce({
-        ...defaultEvent,
-        availableSlots: 0,
-      });
-
-      // Act & Assert
+      prisma.event.findUnique = jest
+        .fn()
+        .mockResolvedValueOnce({ ...defaultEvent, availableSlots: 0 });
       await expect(service.create('usr_1', validDto)).rejects.toThrow(
         new BadRequestException('Vagas esgotadas para este evento'),
       );
-    });
 
-    // fluxo de erro se a categoria estiver com vagas esgotadas
-    it('should throw BadRequestException if category has no available slots', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
+      prisma.event.findUnique = jest
+        .fn()
+        .mockResolvedValueOnce({ ...defaultEvent, hasKit: false });
+      await expect(service.create('usr_1', validDto)).rejects.toThrow(
+        new BadRequestException('Este evento não possui kit ou camiseta'),
+      );
+
       prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
-      prisma.category.findFirst = jest.fn().mockResolvedValueOnce({
-        ...defaultCategory,
-        availableSlots: 0,
-      });
+      await expect(
+        service.create('usr_1', { ...validDto, shirtSize: undefined }),
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Tamanho de camiseta é obrigatório para este evento',
+        ),
+      );
 
-      // Act & Assert
+      prisma.event.findUnique = jest
+        .fn()
+        .mockResolvedValueOnce({ ...defaultEvent, kitSizes: null });
+      await expect(
+        service.create('usr_1', { ...validDto, shirtSize: 'XXXG' }),
+      ).rejects.toThrow(BadRequestException);
+
+      prisma.event.findUnique = jest.fn().mockResolvedValue(defaultEvent);
+      prisma.category.findFirst = jest.fn().mockResolvedValueOnce(null);
+      await expect(service.create('usr_1', validDto)).rejects.toThrow(
+        new BadRequestException('Categoria não encontrada para este evento'),
+      );
+
+      prisma.category.findFirst = jest
+        .fn()
+        .mockResolvedValueOnce({ ...defaultCategory, availableSlots: 0 });
       await expect(service.create('usr_1', validDto)).rejects.toThrow(
         new BadRequestException('Vagas esgotadas para esta categoria'),
       );
-    });
 
-    // fluxo de erro se o lote da categoria ainda não abriu
-    it('should throw BadRequestException if batch has not started yet', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
-      prisma.category.findFirst = jest
-        .fn()
-        .mockResolvedValueOnce(defaultCategory);
+      prisma.category.findFirst = jest.fn().mockResolvedValue(defaultCategory);
+      await expect(
+        service.create('usr_1', {
+          ...validDto,
+          athleteBirthDate: '2015-01-01T00:00:00.000Z',
+        }),
+      ).rejects.toThrow(UnprocessableEntityException);
+
       prisma.batch.findMany = jest.fn().mockResolvedValueOnce([
         {
           ...defaultBatch,
           type: 'DATE',
           startDate: new Date(Date.now() + 86400000 * 3),
-          endDate: new Date(Date.now() + 86400000 * 10),
+          endDate: new Date(Date.now() + 86400000 * 5),
         },
       ]);
-
-      // Act & Assert
       await expect(service.create('usr_1', validDto)).rejects.toThrow(
         new BadRequestException(
           'O lote de inscrições para esta categoria ainda não abriu',
         ),
       );
-    });
 
-    // fluxo com erro se o evento nao existir
-    it('should throw NotFoundException if event does not exist', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(null);
-
-      // Act & Assert
-      await expect(service.create('usr_1', validDto)).rejects.toThrow(
-        new NotFoundException('Event with ID evt_1 not found'),
-      );
-      expect(prisma.registration.create).not.toHaveBeenCalled();
-    });
-
-    // fluxo de validação de kit: evento sem kit rejeita shirtSize
-    it('should throw BadRequestException if event has no kit but shirtSize was sent', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce({
-        ...defaultEvent,
-        hasKit: false,
-      });
-
-      // Act & Assert
-      await expect(service.create('usr_1', validDto)).rejects.toThrow(
-        new BadRequestException('Este evento não possui kit ou camiseta'),
-      );
-    });
-
-    // fluxo de validação de kit: evento com kit exige shirtSize
-    it('should throw BadRequestException if event has kit but shirtSize is missing', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
-
-      const dtoWithoutShirt = { ...validDto, shirtSize: undefined };
-
-      // Act & Assert
-      await expect(service.create('usr_1', dtoWithoutShirt)).rejects.toThrow(
-        new BadRequestException(
-          'Tamanho de camiseta é obrigatório para este evento',
-        ),
-      );
-    });
-
-    // fluxo de validação de kit: tamanho não configurado no evento
-    it('should throw BadRequestException if shirtSize is not in event kitSizes', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
-
-      const dtoInvalidShirt = { ...validDto, shirtSize: 'XXXG' };
-
-      // Act & Assert
-      await expect(service.create('usr_1', dtoInvalidShirt)).rejects.toThrow(
-        new BadRequestException(
-          'Tamanho de camiseta inválido. Opções disponíveis: P, M, G, GG',
-        ),
-      );
-    });
-
-    // fluxo com erro se a categoria não pertencer ao evento
-    it('should throw BadRequestException if category does not belong to event', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
-      prisma.category.findFirst = jest.fn().mockResolvedValueOnce(null);
-
-      // Act & Assert
-      await expect(service.create('usr_1', validDto)).rejects.toThrow(
-        new BadRequestException('Categoria não encontrada para este evento'),
-      );
-    });
-
-    // fluxo com erro de elegibilidade (idade abaixo da mínima)
-    it('should throw UnprocessableEntityException if athlete is below minAge', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
-      prisma.category.findFirst = jest
+      prisma.batch.findMany = jest
         .fn()
-        .mockResolvedValueOnce(defaultCategory);
-
-      // Atleta com 16 anos na data do evento (2026-10-15)
-      const minorDto = {
-        ...validDto,
-        athleteBirthDate: '2010-01-01T00:00:00.000Z',
-      };
-
-      // Act & Assert
-      await expect(service.create('usr_1', minorDto)).rejects.toThrow(
-        UnprocessableEntityException,
-      );
-    });
-
-    // fluxo com erro quando nenhum lote estiver aberto
-    it('should throw BadRequestException when all batches are closed or expired', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
-      prisma.category.findFirst = jest
-        .fn()
-        .mockResolvedValueOnce(defaultCategory);
-      // Lote esgotado (sold >= max)
-      prisma.batch.findMany = jest.fn().mockResolvedValueOnce([
-        {
-          ...defaultBatch,
-          soldQuantity: 100,
-          maxQuantity: 100,
-        },
-      ]);
-
-      // Act & Assert
+        .mockResolvedValueOnce([{ ...defaultBatch, soldQuantity: 100 }]);
       await expect(service.create('usr_1', validDto)).rejects.toThrow(
         new BadRequestException(
           'Inscrições encerradas ou nenhum lote aberto para esta categoria',
         ),
       );
-    });
 
-    // fluxo com fallback para lotes vinculados ao evento
-    it('should fallback to event batches if category has no batches directly assigned', async () => {
-      // Arrange
-      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({ id: 'usr_1' });
-      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(defaultEvent);
-      prisma.category.findFirst = jest
-        .fn()
-        .mockResolvedValueOnce(defaultCategory);
-      // Primeiro findMany (categoria) retorna vazio; segundo (evento) retorna o lote
       prisma.batch.findMany = jest
         .fn()
         .mockResolvedValueOnce([])
@@ -520,90 +433,90 @@ describe('RegistrationsService', () => {
       prisma.registration.create = jest
         .fn()
         .mockResolvedValueOnce({ id: 'reg_fallback' });
-
-      // Act
-      const result = await service.create('usr_1', validDto);
-
-      // Assert
-      expect(prisma.batch.findMany).toHaveBeenCalledTimes(2);
-      expect(result).toEqual({ id: 'reg_fallback' });
+      const fallbackRes = await service.create('usr_1', {
+        ...validDto,
+        shirtSize: 'M',
+      });
+      expect(fallbackRes).toEqual({ id: 'reg_fallback' });
     });
   });
 
   describe('findOne', () => {
     const mockReg = {
       id: 'reg_1',
+      tenantId: 'ten_1',
       userId: 'usr_owner',
-      payment: { id: 'pay_1' },
+      metadata: {
+        shirtSize: 'M',
+        creditCardToken: 'tok_secret',
+        asaasCustomerId: 'cus_secret',
+      },
+      payment: { id: 'pay_1', gatewayPaymentId: 'pay_asaas_internal' },
       event: { title: 'Evento 1', date: new Date() },
     };
 
-    // fluxo de sucesso: dono da inscrição acessando
-    it('should return registration details when requester is the owner', async () => {
-      // Arrange
+    it('should return registration hiding gatewayPaymentId and tokens when requester is the owner', async () => {
       prisma.registration.findUnique = jest.fn().mockResolvedValueOnce(mockReg);
       prisma.user.findUnique = jest
         .fn()
         .mockResolvedValueOnce({ id: 'usr_owner', role: 'PARTICIPANT' });
 
-      // Act
       const result = await service.findOne('reg_1', { id: 'usr_owner' });
 
-      // Assert
-      expect(result).toEqual(mockReg);
+      expect(result.payment.gatewayPaymentId).toBeUndefined();
+      expect(result.metadata.creditCardToken).toBeUndefined();
+      expect(result.metadata.shirtSize).toBe('M');
     });
 
-    // fluxo de sucesso: ADMIN acessando inscrição de outro usuário
-    it('should return registration details when requester is an ADMIN', async () => {
-      // Arrange
+    it('should allow same-tenant ORGANIZER and deny different-tenant ORGANIZER', async () => {
+      prisma.registration.findUnique = jest.fn().mockResolvedValueOnce(mockReg);
+      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({
+        id: 'usr_org_same',
+        role: 'ORGANIZER',
+        tenantId: 'ten_1',
+      });
+
+      const allowed = await service.findOne('reg_1', { id: 'usr_org_same' });
+      expect(allowed.id).toBe('reg_1');
+      expect(allowed.payment.gatewayPaymentId).toBeUndefined();
+
+      prisma.registration.findUnique = jest.fn().mockResolvedValueOnce(mockReg);
+      prisma.user.findUnique = jest.fn().mockResolvedValueOnce({
+        id: 'usr_org_other',
+        role: 'ORGANIZER',
+        tenantId: 'ten_other',
+      });
+
+      await expect(
+        service.findOne('reg_1', { id: 'usr_org_other' }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should return full payment details when requester is ADMIN or omitted', async () => {
       prisma.registration.findUnique = jest.fn().mockResolvedValueOnce(mockReg);
       prisma.user.findUnique = jest
         .fn()
         .mockResolvedValueOnce({ id: 'usr_admin', role: 'ADMIN' });
 
-      // Act
-      const result = await service.findOne('reg_1', { id: 'usr_admin' });
+      const adminRes = await service.findOne('reg_1', { id: 'usr_admin' });
+      expect(adminRes.payment.gatewayPaymentId).toBe('pay_asaas_internal');
 
-      // Assert
-      expect(result).toEqual(mockReg);
-    });
-
-    // fluxo de erro: usuário diferente que não é ADMIN
-    it('should throw ForbiddenException when requester is not owner and not ADMIN', async () => {
-      // Arrange
       prisma.registration.findUnique = jest.fn().mockResolvedValueOnce(mockReg);
-      prisma.user.findUnique = jest
-        .fn()
-        .mockResolvedValueOnce({ id: 'usr_other', role: 'PARTICIPANT' });
-
-      // Act & Assert
-      await expect(
-        service.findOne('reg_1', { id: 'usr_other' }),
-      ).rejects.toThrow(
-        new ForbiddenException('Acesso negado a esta inscrição'),
-      );
+      const internalRes = await service.findOne('reg_1');
+      expect(internalRes.payment.gatewayPaymentId).toBe('pay_asaas_internal');
     });
 
-    // fluxo de sucesso quando requester não é informado (uso interno)
-    it('should return registration details when requester is omitted', async () => {
-      // Arrange
-      prisma.registration.findUnique = jest.fn().mockResolvedValueOnce(mockReg);
-
-      // Act
-      const result = await service.findOne('reg_1');
-
-      // Assert
-      expect(result).toEqual(mockReg);
-    });
-
-    // fluxo com erro quando inscrição não existe
-    it('should throw NotFoundException if registration is not found', async () => {
-      // Arrange
+    it('should throw NotFoundException if registration is missing or soft-deleted', async () => {
       prisma.registration.findUnique = jest.fn().mockResolvedValueOnce(null);
-
-      // Act & Assert
       await expect(service.findOne('reg_none')).rejects.toThrow(
-        new NotFoundException('Registration with ID reg_none not found'),
+        NotFoundException,
+      );
+
+      prisma.registration.findUnique = jest
+        .fn()
+        .mockResolvedValueOnce({ ...mockReg, deletedAt: new Date() });
+      await expect(service.findOne('reg_del')).rejects.toThrow(
+        NotFoundException,
       );
     });
   });

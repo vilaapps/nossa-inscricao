@@ -1,4 +1,5 @@
 import { Module, NestModule, MiddlewareConsumer } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
 import { AppController } from './app.controller';
@@ -8,6 +9,8 @@ import { RegistrationsModule } from './registrations/registrations.module';
 import { WebhooksModule } from './webhooks/webhooks.module';
 import { CouponsModule } from './coupons/coupons.module';
 import { LoggingMiddleware } from './infrastructure/logging/logging.middleware';
+import { SecurityHeadersMiddleware } from './infrastructure/security/security-headers.middleware';
+import { RateLimitGuard } from './infrastructure/security/rate-limit.guard';
 
 @Module({
   imports: [
@@ -44,10 +47,18 @@ import { LoggingMiddleware } from './infrastructure/logging/logging.middleware';
     CouponsModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    {
+      provide: APP_GUARD,
+      useClass: RateLimitGuard,
+    },
+  ],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(LoggingMiddleware).forRoutes('{*path}');
+    consumer
+      .apply(SecurityHeadersMiddleware, LoggingMiddleware)
+      .forRoutes('{*path}');
   }
 }

@@ -23,19 +23,34 @@ describe('WebhooksController', () => {
   });
 
   describe('handleAsaas', () => {
-    it('should forward request body and asaas-signature header to the service', async () => {
-      // Arrange
+    it('should forward request body and asaas-access-token header to the service', async () => {
       const body = { event: 'PAYMENT_RECEIVED', payment: { id: 'pay_1' } };
-      const signature = 'sig_header_123';
       const mockResult = { success: true };
       mockWebhooksService.handleAsaasWebhook.mockResolvedValueOnce(mockResult);
 
-      // Act
-      const result = await controller.handleAsaas(body, signature);
+      const result = await controller.handleAsaas(body, 'whsec_valid_123');
 
-      // Assert
-      expect(service.handleAsaasWebhook).toHaveBeenCalledWith(body, signature);
+      expect(service.handleAsaasWebhook).toHaveBeenCalledWith(
+        body,
+        'whsec_valid_123',
+      );
       expect(result).toEqual(mockResult);
+    });
+
+    it('should fallback to legacy signature or empty string when asaas-access-token is omitted', async () => {
+      const body = { event: 'PAYMENT_RECEIVED', payment: { id: 'pay_1' } };
+      mockWebhooksService.handleAsaasWebhook.mockResolvedValue({
+        success: true,
+      });
+
+      await controller.handleAsaas(body, undefined, 'legacy_tok');
+      expect(service.handleAsaasWebhook).toHaveBeenCalledWith(
+        body,
+        'legacy_tok',
+      );
+
+      await controller.handleAsaas(body, undefined, undefined);
+      expect(service.handleAsaasWebhook).toHaveBeenCalledWith(body, '');
     });
   });
 });

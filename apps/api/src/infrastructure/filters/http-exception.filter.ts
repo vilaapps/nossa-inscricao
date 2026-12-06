@@ -17,30 +17,32 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
-    const status =
-      exception instanceof HttpException
-        ? exception.getStatus()
-        : HttpStatus.INTERNAL_SERVER_ERROR;
+    const isHttpException = exception instanceof HttpException;
+    const status = isHttpException
+      ? exception.getStatus()
+      : HttpStatus.INTERNAL_SERVER_ERROR;
 
-    const exceptionResponse =
-      exception instanceof HttpException
-        ? exception.getResponse()
-        : null;
+    const exceptionResponse = isHttpException ? exception.getResponse() : null;
 
-    let message: string | string[] = 'Internal server error';
+    let clientMessage: string | string[] = 'Internal server error';
+    let internalLogMessage: string | string[] = 'Internal server error';
     let error = 'Internal Server Error';
 
     if (typeof exceptionResponse === 'string') {
-      message = exceptionResponse;
+      clientMessage = exceptionResponse;
+      internalLogMessage = exceptionResponse;
     } else if (
       typeof exceptionResponse === 'object' &&
       exceptionResponse !== null
     ) {
       const respObj = exceptionResponse as Record<string, unknown>;
-      message = (respObj['message'] as string | string[]) || message;
+      clientMessage =
+        (respObj['message'] as string | string[]) || clientMessage;
+      internalLogMessage = clientMessage;
       error = (respObj['error'] as string) || error;
     } else if (exception instanceof Error) {
-      message = exception.message;
+      // Nunca expor exception.message bruto (SQL, hosts internos, stack) em erros 500 não-HttpException
+      internalLogMessage = exception.message;
     }
 
     const origin =
@@ -49,7 +51,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       'no-origin';
 
     const logPayload = `[${request.method}] ${request.url} -> Status: ${status} | Error: "${error}" | Message: ${JSON.stringify(
-      message,
+      internalLogMessage,
     )} [Origin: ${origin}]`;
 
     if (status >= 500) {
@@ -63,7 +65,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     response.status(status).json({
       statusCode: status,
-      message,
+      message:
+        status >= 500 && !isHttpException
+          ? 'Internal server error'
+          : clientMessage,
       error,
       timestamp: new Date().toISOString(),
       path: request.url,

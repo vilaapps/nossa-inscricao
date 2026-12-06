@@ -4,6 +4,7 @@ import {
   BadRequestException,
   ForbiddenException,
   UnprocessableEntityException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -11,27 +12,56 @@ import {
   QueueName,
   RegistrationJobData,
   checkCategoryEligibility,
-  resolveActiveBatch,
   getCategoryBatchStatus,
 } from '@syncflow/shared';
 import { PrismaService } from '../infrastructure/prisma/prisma.service';
 import { CreateRegistrationDto } from './dto/create-registration.dto';
+import {
+  AsaasTokenizerService,
+  TokenizedCardResult,
+} from './asaas-tokenizer.service';
 import { createClerkClient } from '@clerk/backend';
 
 @Injectable()
 export class RegistrationsService {
   private clerkClient = createClerkClient({
-    secretKey: process.env.CLERK_SECRET_KEY || 'mock-secret',
+    secretKey: process.env.CLERK_SECRET_KEY || '',
   });
 
   constructor(
     @InjectQueue(QueueName.REGISTRATION)
     private readonly registrationQueue: Queue,
     private readonly prisma: PrismaService,
+    private readonly asaasTokenizer: AsaasTokenizerService,
   ) {}
 
-  // Cria a inscrição em estado QUEUED e envia para a fila processar com lock pessimista
-  async create(userId: string, dto: CreateRegistrationDto) {
+  private sanitizeRegistrationOutput(
+    registration: any,
+    includeGatewayInternal: boolean = false,
+  ) {
+    const cloned = { ...registration };
+    if (cloned.metadata && typeof cloned.metadata === 'object') {
+      const safeMeta = { ...(cloned.metadata as Record<string, unknown>) };
+      delete safeMeta.cardDetails;
+      delete safeMeta.creditCardToken;
+      delete safeMeta.asaasCustomerId;
+      cloned.metadata = safeMeta;
+    }
+
+    if (
+      cloned.payment &&
+      typeof cloned.payment === 'object' &&
+      !includeGatewayInternal
+    ) {
+      const safePayment = { ...(cloned.payment as Record<string, unknown>) };
+      delete safePayment.gatewayPaymentId;
+      cloned.payment = safePayment;
+    }
+
+    return cloned;
+  }
+
+  async create(userId: string, dto: CreateRegistrationDto, remoteIp?: string) {
     const {
       eventId,
       categoryId,
@@ -42,7 +72,7 @@ export class RegistrationsService {
       shirtSize,
     } = dto;
 
-    // 1. Garante que o usuário local existe sincronizando preventivamente com o Clerk
+    // 1. Garante que o usuário local existe sincronizando com o Clerk (Fail-Closed em produção)
     let user = await this.prisma.user.findUnique({
       where: { id: userId },
     });
@@ -67,34 +97,44 @@ export class RegistrationsService {
           },
         });
       } catch {
-        // Fallback em testes locais ou quando o Clerk não estiver disponível
-        user = await this.prisma.user.create({
-          data: {
-            id: userId,
-            email: `${userId}@temp-syncflow.com`,
-            name: 'Participante Temporário',
-            role: 'PARTICIPANT',
-          },
-        });
+        if (process.env.NODE_ENV === 'test') {
+          user = await this.prisma.user.create({
+            data: {
+              id: userId,
+              email: `${userId}@temp-syncflow.com`,
+              name: 'Participante Temporário',
+              role: 'PARTICIPANT',
+            },
+          });
+        } else {
+          throw new ServiceUnavailableException(
+            'Não foi possível validar o cadastro do usuário autenticado. Tente novamente.',
+          );
+        }
       }
     }
 
-    // 2. Busca o evento e valida status, datas e capacidade contra acessos indevidos
+    // 2. Busca o evento (excluindo registros soft-deleted) e valida status, datas e capacidade
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
     });
 
-    if (!event) {
+    if (!event || (event as any).deletedAt) {
       throw new NotFoundException(`Event with ID ${eventId} not found`);
     }
 
     if (event.status !== 'PUBLISHED') {
-      throw new BadRequestException('Este evento não está aberto para inscrições');
+      throw new BadRequestException(
+        'Este evento não está aberto para inscrições',
+      );
     }
 
     const now = new Date();
 
-    if (event.registrationOpensAt && now < new Date(event.registrationOpensAt)) {
+    if (
+      event.registrationOpensAt &&
+      now < new Date(event.registrationOpensAt)
+    ) {
       throw new BadRequestException(
         'As inscrições para este evento ainda não foram abertas',
       );
@@ -108,7 +148,7 @@ export class RegistrationsService {
       throw new BadRequestException('Vagas esgotadas para este evento');
     }
 
-    // 3. Validação do Kit do Evento (Item 1)
+    // 3. Validação do Kit do Evento
     if (!event.hasKit && shirtSize) {
       throw new BadRequestException('Este evento não possui kit ou camiseta');
     }
@@ -161,7 +201,6 @@ export class RegistrationsService {
       orderBy: { position: 'asc' },
     });
 
-    // Fallback legado caso os lotes ainda estejam vinculados ao evento
     if (categoryBatches.length === 0) {
       categoryBatches = await this.prisma.batch.findMany({
         where: { eventId, active: true },
@@ -190,7 +229,44 @@ export class RegistrationsService {
     const activeBatch = batchStatus.activeBatch;
     const resolvedBatchId = activeBatch.id;
 
-    // 7. Cria o registro de inscrição prévio como QUEUED (rápido e concorrente)
+    // 7. Tokenização PCI-DSS em memória para Cartão de Crédito (Zero PAN/CVV no Postgres e no Redis)
+    const selectedMethod = dto.paymentMethod || 'PIX';
+    let tokenizedCard: TokenizedCardResult | null = null;
+
+    if (selectedMethod === 'CREDIT_CARD' && Number(activeBatch.price) > 0) {
+      if (!dto.cardDetails) {
+        throw new BadRequestException(
+          'Os dados do cartão de crédito são obrigatórios para este método de pagamento.',
+        );
+      }
+
+      const rawCpf = String((complementaryData as any)?.cpf || '');
+      const rawPhone = String((complementaryData as any)?.phone || '');
+
+      tokenizedCard = await this.asaasTokenizer.tokenizeCardInMemory({
+        customerName: user.name || dto.cardDetails.holderName,
+        customerEmail: user.email,
+        customerCpf: rawCpf,
+        remoteIp,
+        phone: rawPhone,
+        cardDetails: dto.cardDetails,
+      });
+    }
+
+    // 8. Cria o registro de inscrição como QUEUED sem armazenar número de cartão ou CVV
+    const safeMetadata: Record<string, unknown> = {
+      ...(complementaryData || {}),
+      shirtSize: shirtSize || null,
+      paymentMethod: selectedMethod,
+    };
+
+    if (tokenizedCard) {
+      safeMetadata.asaasCustomerId = tokenizedCard.asaasCustomerId;
+      safeMetadata.creditCardToken = tokenizedCard.creditCardToken;
+      safeMetadata.creditCardBrand = tokenizedCard.creditCardBrand;
+      safeMetadata.creditCardLast4 = tokenizedCard.creditCardLast4;
+    }
+
     const registration = await this.prisma.registration.create({
       data: {
         eventId,
@@ -203,16 +279,11 @@ export class RegistrationsService {
         amountPaid: 0,
         athleteBirthDate: new Date(athleteBirthDate),
         athleteGender,
-        metadata: {
-          ...(complementaryData || {}),
-          shirtSize: shirtSize || null,
-          paymentMethod: dto.paymentMethod || 'PIX',
-          cardDetails: dto.cardDetails || null,
-        } as any,
+        metadata: safeMetadata as any,
       },
     });
 
-    // 8. Enfileira o job de processamento lógico no BullMQ
+    // 9. Enfileira o job de processamento lógico no BullMQ
     const jobData: RegistrationJobData = {
       registrationId: registration.id,
       userId,
@@ -232,10 +303,10 @@ export class RegistrationsService {
       },
     });
 
-    return registration;
+    return this.sanitizeRegistrationOutput(registration, false);
   }
 
-  // Busca detalhes de uma inscrição e seu pagamento com validação de ownership/role
+  // Busca detalhes de uma inscrição e seu pagamento com validação de ownership/tenant/role e ocultação de dados internos
   async findOne(id: string, requester?: { id: string; role?: string }) {
     const registration = await this.prisma.registration.findUnique({
       where: { id },
@@ -250,23 +321,28 @@ export class RegistrationsService {
       },
     });
 
-    if (!registration) {
+    if (!registration || (registration as any).deletedAt) {
       throw new NotFoundException(`Registration with ID ${id} not found`);
     }
 
+    let isAdmin = false;
     if (requester) {
       const dbUser = await this.prisma.user.findUnique({
         where: { id: requester.id },
       });
 
-      const isAdmin = dbUser?.role === 'ADMIN';
+      isAdmin = dbUser?.role === 'ADMIN';
+      const isTenantOrganizer =
+        dbUser?.role === 'ORGANIZER' &&
+        Boolean(dbUser.tenantId) &&
+        dbUser.tenantId === registration.tenantId;
       const isOwner = registration.userId === requester.id;
 
-      if (!isAdmin && !isOwner) {
+      if (!isAdmin && !isTenantOrganizer && !isOwner) {
         throw new ForbiddenException('Acesso negado a esta inscrição');
       }
     }
 
-    return registration;
+    return this.sanitizeRegistrationOutput(registration, !requester || isAdmin);
   }
 }

@@ -17,4 +17,3 @@ export function configureApp(app: INestApplication): void {
   // Filtro global de exceções com logging detalhado
   app.useGlobalFilters(new HttpExceptionFilter());
 }
-

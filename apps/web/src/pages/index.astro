@@ -1,9 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
-import { PrismaClient } from '@prisma/client';
-import { stripMarkdownToPlainText } from '@syncflow/shared';
-
-const prisma = new PrismaClient();
+import { stripMarkdownToPlainText, sanitizeStorageAssetUrl } from '@syncflow/shared';
+import { prisma } from '../lib/server/prisma';
 
 const url = new URL(Astro.request.url);
 const currentFilter = url.searchParams.get('type') || 'TODOS';
@@ -11,6 +9,7 @@ const currentFilter = url.searchParams.get('type') || 'TODOS';
 // Filtro
 const whereClause: any = { 
   status: 'PUBLISHED',
+  deletedAt: null,
   date: { gt: new Date() } // Oculta eventos que já passaram
 };
 
@@ -26,6 +25,7 @@ const events = await prisma.event.findMany({
       select: {
         registrations: {
           where: {
+            deletedAt: null,
             OR: [
               { paymentStatus: 'PAID' },
               { status: 'CONFIRMED' },
@@ -37,8 +37,6 @@ const events = await prisma.event.findMany({
   },
   orderBy: { date: 'asc' },
 });
-
-await prisma.$disconnect();
 
 // Calcular indicadores dinâmicos
 const totalSlots = events.reduce((sum: number, e: any) => sum + e.availableSlots, 0);
@@ -150,6 +148,7 @@ const getStartingPrice = (event: any) => {
           // Remover lógica frágil e usar o campo real do banco (Substituir underscores por espaço para UI)
           const categoryBadge = event.eventType ? event.eventType.replace('_', ' ') : 'CORRIDA';
           const isVisible = currentFilter === 'TODOS' || event.eventType === currentFilter;
+          const safeBannerUrl = sanitizeStorageAssetUrl(event.bannerUrl, process.env.PUBLIC_SUPABASE_URL);
 
           return (
             <div 
@@ -159,9 +158,9 @@ const getStartingPrice = (event: any) => {
               
               <div class="w-full min-w-0">
                 <!-- Mídia ou Tag Superior -->
-                {event.bannerUrl ? (
+                {safeBannerUrl ? (
                   <div class="w-full h-40 mb-4 bg-surface-alt border-2 border-ink relative overflow-hidden">
-                    <img src={event.bannerUrl} alt={event.title} class="w-full h-full object-cover opacity-90 group-hover:scale-105 group-hover:opacity-100 transition-transform duration-500" />
+                    <img src={safeBannerUrl} alt={event.title} class="w-full h-full object-cover opacity-90 group-hover:scale-105 group-hover:opacity-100 transition-transform duration-500" />
                     <div class="absolute top-2 left-2 flex items-center justify-between w-[calc(100%-1rem)] font-sans text-xs tracking-widest z-10">
                       <span class="bg-surface text-accent border border-accent px-2 py-1 font-bold uppercase">{categoryBadge}</span>
                     </div>

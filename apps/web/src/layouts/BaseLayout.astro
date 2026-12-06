@@ -1,7 +1,7 @@
 ---
 import { UserButton, SignInButton, SignUpButton } from '@clerk/astro/components';
-import { PrismaClient } from '@prisma/client';
 import CyberDialog from '../components/CyberDialog.astro';
+import { getOrSyncAuthenticatedUser } from '../lib/server/auth-guard';
 
 interface Props {
   title: string;
@@ -19,20 +19,8 @@ const {
 const canonicalURL = new URL(Astro.url.pathname, Astro.site || 'http://localhost:4321');
 
 const { userId } = Astro.locals.auth();
-
-let userRole = 'PARTICIPANT';
-
-if (userId) {
-  const prisma = new PrismaClient();
-  const dbUser = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { role: true },
-  });
-  if (dbUser) {
-    userRole = dbUser.role;
-  }
-  await prisma.$disconnect();
-}
+const dbUser = userId ? await getOrSyncAuthenticatedUser(Astro.locals) : null;
+const userRole = dbUser?.role || 'PARTICIPANT';
 ---
 
 <!doctype html>

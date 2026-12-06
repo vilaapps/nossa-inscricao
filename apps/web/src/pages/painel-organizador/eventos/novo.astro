@@ -1,28 +1,19 @@
 ---
 import BaseLayout from '../../../layouts/BaseLayout.astro';
-import { PrismaClient } from '@prisma/client';
 import NewEventForm from '../../../components/react/NewEventForm';
+import { getOrSyncAuthenticatedUser } from '../../../lib/server/auth-guard';
 
-// Obter sessao do Clerk
-const auth = Astro.locals.auth();
-const userId = auth.userId;
+const user = await getOrSyncAuthenticatedUser(Astro.locals);
 
-if (!userId) {
+if (!user) {
   return Astro.redirect('/');
 }
 
-const prisma = new PrismaClient();
-
-// Validar role de organizador no banco de dados local
-const user = await prisma.user.findUnique({
-  where: { id: userId },
-});
-
-await prisma.$disconnect();
-
-if (!user || (user.role !== 'ORGANIZER' && user.role !== 'ADMIN')) {
+if (user.role !== 'ORGANIZER' && user.role !== 'ADMIN') {
   return Astro.redirect('/painel-organizador');
 }
+
+const isAdmin = user.role === 'ADMIN';
 ---
 
 <BaseLayout title="Criar Novo — Painel Organizador">
@@ -42,6 +33,6 @@ if (!user || (user.role !== 'ORGANIZER' && user.role !== 'ADMIN')) {
 
   <!-- Área do Formulário -->
   <section class="max-w-6xl mx-auto px-6 py-12 flex-grow w-full">
-    <NewEventForm client:load />
+    <NewEventForm client:load isAdmin={isAdmin} />
   </section>
 </BaseLayout>
