@@ -247,6 +247,26 @@ describe('Email Processor', () => {
     });
   });
 
+  // Em teste de carga (DEV) o envio é pulado para não estourar a cota do Resend
+  it('should skip sending when EMAIL_DISABLED is "true"', async () => {
+    // Arrange
+    vi.stubEnv('EMAIL_DISABLED', 'true');
+    const job = createMockJob({
+      to: 'buyer@test.com',
+      subject: 'Inscrição Confirmada!',
+      templateId: 'REGISTRATION_CONFIRMED',
+      tenantId: 'ten_1',
+      variables: { userName: 'Astro', eventName: 'React Conf 2026' },
+    });
+
+    // Act
+    await processEmail(job);
+
+    // Assert
+    expect(vi.mocked(ResendService)).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
   it('should pass attachments to resendService when provided in job data', async () => {
     // Arrange
     const attachments = [{ filename: 'comprovante.pdf', content: 'base64-pdf' }];

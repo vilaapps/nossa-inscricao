@@ -138,6 +138,11 @@ export function buildHtmlTemplate(
 }
 
 export async function processEmail(job: Job<EmailJobData>): Promise<void> {
+  // Flag explícita para testes de carga em DEV (evita estourar a cota do Resend)
+  if (process.env.EMAIL_DISABLED === 'true') {
+    return;
+  }
+
   const { to, subject, templateId, variables, attachments } = job.data;
   const html = buildHtmlTemplate(templateId, subject, variables);
 

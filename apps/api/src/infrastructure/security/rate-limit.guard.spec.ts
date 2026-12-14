@@ -87,6 +87,39 @@ describe('RateLimitGuard', () => {
     expect(setHeader).toHaveBeenCalledWith('Retry-After', expect.any(String));
   });
 
+  // Permite desligar o limite em ambiente de teste de carga (DEV) via flag explícita
+  it('should bypass rate limiting when RATE_LIMIT_ENABLED is "false"', () => {
+    // Arrange
+    process.env.RATE_LIMIT_ENABLED = 'false';
+    const reflector = {
+      getAllAndOverride: jest.fn().mockReturnValue({ limit: 1, windowMs: 60_000 }),
+    } as unknown as Reflector;
+    const guard = new RateLimitGuard(reflector);
+    const ctx = createContext();
+
+    // Act
+    const results = [guard.canActivate(ctx), guard.canActivate(ctx), guard.canActivate(ctx)];
+
+    // Assert
+    expect(results).toEqual([true, true, true]);
+    expect(reflector.getAllAndOverride).not.toHaveBeenCalled();
+  });
+
+  // Qualquer valor diferente de "false" mantém o limite ativo (padrão seguro)
+  it('should keep rate limiting active when RATE_LIMIT_ENABLED is not "false"', () => {
+    // Arrange
+    process.env.RATE_LIMIT_ENABLED = 'true';
+    const reflector = {
+      getAllAndOverride: jest.fn().mockReturnValue({ limit: 1, windowMs: 60_000 }),
+    } as unknown as Reflector;
+    const guard = new RateLimitGuard(reflector);
+    const ctx = createContext();
+    guard.canActivate(ctx);
+
+    // Act & Assert
+    expect(() => guard.canActivate(ctx)).toThrow(HttpException);
+  });
+
   it('should use default options, fallback IP/route keys, and purge expired buckets when > 5000', () => {
     const reflector = {
       getAllAndOverride: jest.fn().mockReturnValue(undefined),
