@@ -41,6 +41,11 @@ export class RateLimitGuard implements CanActivate {
       return true;
     }
 
+    // Flag explícita para testes de carga em DEV; qualquer outro valor mantém o limite ativo
+    if (process.env.RATE_LIMIT_ENABLED === 'false') {
+      return true;
+    }
+
     const options =
       this.reflector.getAllAndOverride<RateLimitOptions>(RATE_LIMIT_KEY, [
         context.getHandler(),
