@@ -19,12 +19,15 @@ import { RateLimitGuard } from './infrastructure/security/rate-limit.guard';
     }),
     BullModule.forRootAsync({
       imports: [ConfigModule],
-      useFactory: async (configService: ConfigService) => {
-        const redisUrl = configService.get<string>('UPSTASH_REDIS_URL');
+      useFactory: (configService: ConfigService) => {
+        const redisUrl =
+          configService.get<string>('REDIS_URL') ||
+          configService.get<string>('UPSTASH_REDIS_URL');
         return {
           connection: redisUrl
             ? {
                 url: redisUrl,
+                family: 0,
                 maxRetriesPerRequest: null,
                 enableReadyCheck: false,
               }

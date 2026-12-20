@@ -11,6 +11,16 @@ import { AsaasTokenizerService } from './asaas-tokenizer.service';
   imports: [
     BullModule.registerQueue({
       name: QueueName.REGISTRATION,
+      defaultJobOptions: {
+        removeOnComplete: {
+          count: 1000,
+          age: 3600,
+        },
+        removeOnFail: {
+          count: 200,
+          age: 604800,
+        },
+      },
     }),
   ],
   controllers: [RegistrationsController, VerificationController],
