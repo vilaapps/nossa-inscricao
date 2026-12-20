@@ -48,22 +48,24 @@ export class ReceiptService {
       throw new NotFoundException('Inscrição não encontrada.');
     }
 
-    // Valida papel do usuário no banco
-    const dbUser = await this.prisma.user.findUnique({
-      where: { id: user.id },
-    });
-
+    // Evita query extra de User quando o solicitante já é o próprio dono da inscrição
     const isOwner = registration.userId === user.id;
-    const isAdmin = dbUser?.role === 'ADMIN';
-    const isTenantOrganizer =
-      dbUser?.role === 'ORGANIZER' &&
-      Boolean(dbUser.tenantId) &&
-      dbUser.tenantId === registration.tenantId;
+    if (!isOwner) {
+      const dbUser = await this.prisma.user.findUnique({
+        where: { id: user.id },
+      });
 
-    if (!isOwner && !isAdmin && !isTenantOrganizer) {
-      throw new ForbiddenException(
-        'Você não tem permissão para acessar o comprovante desta inscrição.',
-      );
+      const isAdmin = dbUser?.role === 'ADMIN';
+      const isTenantOrganizer =
+        dbUser?.role === 'ORGANIZER' &&
+        Boolean(dbUser.tenantId) &&
+        dbUser.tenantId === registration.tenantId;
+
+      if (!isAdmin && !isTenantOrganizer) {
+        throw new ForbiddenException(
+          'Você não tem permissão para acessar o comprovante desta inscrição.',
+        );
+      }
     }
 
     if (registration.status !== 'CONFIRMED') {

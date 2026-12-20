@@ -8,6 +8,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
   UnprocessableEntityException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -466,6 +467,7 @@ describe('RegistrationsService', () => {
       expect(result.payment.gatewayPaymentId).toBeUndefined();
       expect(result.metadata.creditCardToken).toBeUndefined();
       expect(result.metadata.shirtSize).toBe('M');
+      expect(prisma.user.findUnique).not.toHaveBeenCalled();
     });
 
     it('should allow same-tenant ORGANIZER and deny different-tenant ORGANIZER', async () => {
@@ -518,6 +520,178 @@ describe('RegistrationsService', () => {
       await expect(service.findOne('reg_del')).rejects.toThrow(
         NotFoundException,
       );
+    });
+  });
+
+  describe('performance cache and idempotency', () => {
+    const baseEvent = {
+      id: 'evt_cache',
+      tenantId: 'ten_1',
+      status: 'PUBLISHED',
+      date: new Date(Date.now() + 86400000 * 30),
+      registrationOpensAt: new Date(Date.now() - 86400000 * 2),
+      availableSlots: 100,
+      hasKit: false,
+      kitSizes: [],
+    };
+    const baseCategory = {
+      id: 'cat_cache',
+      eventId: 'evt_cache',
+      name: 'Geral',
+      minAge: null,
+      maxAge: null,
+      gender: 'MISTO',
+      availableSlots: 50,
+    };
+    const baseBatch = {
+      id: 'bat_cache',
+      categoryId: 'cat_cache',
+      name: '1º Lote',
+      type: 'QUANTITY',
+      position: 1,
+      price: 50,
+      maxQuantity: 100,
+      soldQuantity: 0,
+      active: true,
+    };
+    const baseDto: any = {
+      eventId: 'evt_cache',
+      categoryId: 'cat_cache',
+      athleteBirthDate: '1995-01-01T00:00:00.000Z',
+      athleteGender: 'MASCULINO',
+    };
+
+    // Deve reutilizar cache curto de leitura de usuário, evento, categoria e lotes e suportar expiração/eviction
+    it('should reuse short-lived read caches and evict when full or expired', async () => {
+      process.env.ENABLE_READ_CACHE_IN_TEST = 'true';
+
+      prisma.user.findUnique = jest
+        .fn()
+        .mockResolvedValue({ id: 'usr_c', email: 'c@test.com', name: 'Cache' });
+      prisma.event.findUnique = jest.fn().mockResolvedValue(baseEvent);
+      prisma.category.findFirst = jest.fn().mockResolvedValue(baseCategory);
+      prisma.batch.findMany = jest.fn().mockResolvedValue([baseBatch]);
+      prisma.registration.create = jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'reg_c1' })
+        .mockResolvedValueOnce({ id: 'reg_c2' });
+
+      await service.create('usr_c', baseDto);
+      await service.create('usr_c', baseDto);
+
+      expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
+      expect(prisma.event.findUnique).toHaveBeenCalledTimes(1);
+      expect(prisma.category.findFirst).toHaveBeenCalledTimes(1);
+      expect(prisma.batch.findMany).toHaveBeenCalledTimes(1);
+
+      // Força eviction (mapa > MAX_CACHE_SIZE) e expiração por TTL
+      const eventCache = (service as any).eventCache as Map<string, any>;
+      for (let i = 0; i < 2001; i++) {
+        eventCache.set(`k_${i}`, { value: baseEvent, expiresAt: 0 });
+      }
+      const nowSpy = jest
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.now() + 120_000);
+      prisma.registration.create = jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'reg_c3' });
+      await service.create('usr_c', baseDto);
+      expect(prisma.event.findUnique).toHaveBeenCalledTimes(2);
+      nowSpy.mockRestore();
+    });
+
+    // Deve evitar inscrições duplicadas com Idempotency-Key (em andamento, já concluída e limpeza em erro)
+    it('should enforce Idempotency-Key via Redis for in-progress, completed, and failed requests', async () => {
+      const mockRedis = {
+        set: jest.fn(),
+        get: jest.fn(),
+        del: jest.fn().mockResolvedValue(1),
+      };
+      (mockQueue as any).client = Promise.resolve(mockRedis);
+
+      prisma.user.findUnique = jest
+        .fn()
+        .mockResolvedValue({ id: 'usr_id', email: 'i@test.com', name: 'Idem' });
+      prisma.event.findUnique = jest.fn().mockResolvedValue(baseEvent);
+      prisma.category.findFirst = jest.fn().mockResolvedValue(baseCategory);
+      prisma.batch.findMany = jest.fn().mockResolvedValue([baseBatch]);
+      prisma.registration.create = jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'reg_idem_1', userId: 'usr_id' });
+
+      // 1. Primeira requisição adquire lock e grava ID da inscrição
+      mockRedis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce('OK');
+      const first = await service.create(
+        'usr_id',
+        baseDto,
+        '127.0.0.1',
+        'key-abc',
+      );
+      expect(first.id).toBe('reg_idem_1');
+      expect(mockRedis.set).toHaveBeenCalledWith(
+        'idempotency:reg:usr_id:key-abc',
+        'reg_idem_1',
+        'EX',
+        600,
+      );
+
+      // 2. Retry enquanto ainda está em processamento -> 409 Conflict
+      mockRedis.set.mockResolvedValueOnce(null);
+      mockRedis.get.mockResolvedValueOnce('IN_PROGRESS');
+      await expect(
+        service.create('usr_id', baseDto, '127.0.0.1', 'key-abc'),
+      ).rejects.toThrow(ConflictException);
+
+      // 3. Retry após já ter sido criada -> retorna mesma inscrição via findOne
+      mockRedis.set.mockResolvedValueOnce(null);
+      mockRedis.get.mockResolvedValueOnce('reg_idem_1');
+      prisma.registration.findUnique = jest.fn().mockResolvedValueOnce({
+        id: 'reg_idem_1',
+        userId: 'usr_id',
+        tenantId: 'ten_1',
+        metadata: {},
+      });
+      const replay = await service.create(
+        'usr_id',
+        baseDto,
+        '127.0.0.1',
+        'key-abc',
+      );
+      expect(replay.id).toBe('reg_idem_1');
+      expect(prisma.registration.create).toHaveBeenCalledTimes(1);
+
+      // 4. Erro antes de persistir -> remove lock do Redis para permitir nova tentativa
+      mockRedis.set.mockResolvedValueOnce('OK');
+      prisma.event.findUnique = jest.fn().mockResolvedValueOnce(null);
+      await expect(
+        service.create('usr_id', baseDto, '127.0.0.1', 'key-err'),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockRedis.del).toHaveBeenCalledWith(
+        'idempotency:reg:usr_id:key-err',
+      );
+    });
+
+    // Deve continuar normalmente quando idempotency-key for enviado mas a fila não expuser client Redis
+    it('should proceed normally when queue does not expose a Redis client', async () => {
+      prisma.user.findUnique = jest.fn().mockResolvedValue({
+        id: 'usr_nc',
+        email: 'n@test.com',
+        name: 'NoClient',
+      });
+      prisma.event.findUnique = jest.fn().mockResolvedValue(baseEvent);
+      prisma.category.findFirst = jest.fn().mockResolvedValue(baseCategory);
+      prisma.batch.findMany = jest.fn().mockResolvedValue([baseBatch]);
+      prisma.registration.create = jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'reg_noclient' });
+
+      const res = await service.create(
+        'usr_nc',
+        baseDto,
+        '127.0.0.1',
+        'key-noclient',
+      );
+      expect(res.id).toBe('reg_noclient');
     });
   });
 });

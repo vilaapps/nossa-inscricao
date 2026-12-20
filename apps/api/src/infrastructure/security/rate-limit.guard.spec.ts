@@ -92,13 +92,19 @@ describe('RateLimitGuard', () => {
     // Arrange
     process.env.RATE_LIMIT_ENABLED = 'false';
     const reflector = {
-      getAllAndOverride: jest.fn().mockReturnValue({ limit: 1, windowMs: 60_000 }),
+      getAllAndOverride: jest
+        .fn()
+        .mockReturnValue({ limit: 1, windowMs: 60_000 }),
     } as unknown as Reflector;
     const guard = new RateLimitGuard(reflector);
     const ctx = createContext();
 
     // Act
-    const results = [guard.canActivate(ctx), guard.canActivate(ctx), guard.canActivate(ctx)];
+    const results = [
+      guard.canActivate(ctx),
+      guard.canActivate(ctx),
+      guard.canActivate(ctx),
+    ];
 
     // Assert
     expect(results).toEqual([true, true, true]);
@@ -110,7 +116,9 @@ describe('RateLimitGuard', () => {
     // Arrange
     process.env.RATE_LIMIT_ENABLED = 'true';
     const reflector = {
-      getAllAndOverride: jest.fn().mockReturnValue({ limit: 1, windowMs: 60_000 }),
+      getAllAndOverride: jest
+        .fn()
+        .mockReturnValue({ limit: 1, windowMs: 60_000 }),
     } as unknown as Reflector;
     const guard = new RateLimitGuard(reflector);
     const ctx = createContext();

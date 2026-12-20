@@ -4,6 +4,7 @@ import {
   Get,
   Body,
   Param,
+  Headers,
   UseGuards,
   Req,
   Res,
@@ -38,12 +39,21 @@ export class RegistrationsController {
   })
   @ApiResponse({ status: 401, description: 'Não autorizado' })
   @ApiResponse({ status: 404, description: 'Evento não encontrado' })
-  async create(@Req() req: any, @Body() dto: CreateRegistrationDto) {
+  async create(
+    @Req() req: any,
+    @Body() dto: CreateRegistrationDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
     const userId = req.user.id;
     const remoteIp =
       (req.headers?.['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
       req.ip;
-    return this.registrationsService.create(userId, dto, remoteIp);
+    return this.registrationsService.create(
+      userId,
+      dto,
+      remoteIp,
+      idempotencyKey,
+    );
   }
 
   @Get(':id')

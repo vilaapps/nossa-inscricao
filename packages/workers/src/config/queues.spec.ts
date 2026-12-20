@@ -48,6 +48,11 @@ describe('Queues Config Manager', () => {
       expect.objectContaining({
         connection: expect.any(Object),
         defaultJobOptions: {
+          attempts: 3,
+          backoff: {
+            type: 'exponential',
+            delay: 5000,
+          },
           removeOnComplete: true,
           removeOnFail: {
             count: 50,

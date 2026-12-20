@@ -517,5 +517,63 @@ describe('AsaasService', () => {
       ).rejects.toThrow('Failed to refund Asaas payment: Bad Request - Payment already refunded');
     });
   });
+
+  describe('findPaymentByExternalReference', () => {
+    // deve retornar null para externalReference vazio
+    it('should return null when externalReference is empty', async () => {
+      // Arrange
+      const service = new AsaasService();
+      global.fetch = vi.fn();
+
+      // Act
+      const result = await service.findPaymentByExternalReference('   ');
+
+      // Assert
+      expect(result).toBeNull();
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    // deve retornar a primeira cobrança encontrada pelo externalReference
+    it('should return existing payment when found by externalReference', async () => {
+      // Arrange
+      const service = new AsaasService();
+      const existing = { id: 'pay_existing_99', status: 'PENDING' };
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: [existing] }),
+      } as Response);
+
+      // Act
+      const result = await service.findPaymentByExternalReference('reg_99');
+
+      // Assert
+      expect(result).toEqual(existing);
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://api-sandbox.asaas.com/v3/payments?externalReference=reg_99',
+        expect.objectContaining({ method: 'GET' }),
+      );
+    });
+
+    // deve retornar null quando não encontrar cobranças ou resposta HTTP não for ok ou houver erro de rede
+    it('should return null when empty, non-ok response, or network error occurs', async () => {
+      // Arrange
+      const service = new AsaasService();
+
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: [] }),
+      } as Response);
+      expect(await service.findPaymentByExternalReference('reg_empty')).toBeNull();
+
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: false,
+        statusText: 'Too Many Requests',
+      } as Response);
+      expect(await service.findPaymentByExternalReference('reg_429')).toBeNull();
+
+      global.fetch = vi.fn().mockRejectedValueOnce(new Error('Network down'));
+      expect(await service.findPaymentByExternalReference('reg_err')).toBeNull();
+    });
+  });
 });
 

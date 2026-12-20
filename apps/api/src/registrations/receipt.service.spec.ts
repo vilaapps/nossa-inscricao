@@ -117,6 +117,7 @@ describe('ReceiptService', () => {
       expect(result.filename).toBe('comprovante-REC-ABCD-1234.pdf');
       expect(result.buffer).toBeInstanceOf(Buffer);
       expect(mockPrismaService.registration.update).not.toHaveBeenCalled();
+      expect(mockPrismaService.user.findUnique).not.toHaveBeenCalled();
     });
 
     // Usuário ADMIN pode gerar comprovante de qualquer participante

@@ -122,6 +122,40 @@ export class AsaasService {
     return data.id;
   }
 
+  // Busca uma cobrança existente pelo externalReference (idempotência em retries)
+  async findPaymentByExternalReference(
+    externalReference: string,
+    customApiKey?: string,
+  ): Promise<any | null> {
+    const ref = externalReference?.trim();
+    if (!ref) {
+      return null;
+    }
+
+    try {
+      const response = await fetch(
+        `${this.baseUrl}/payments?externalReference=${encodeURIComponent(ref)}`,
+        {
+          method: 'GET',
+          headers: this.getHeaders(customApiKey),
+        },
+      );
+
+      if (!response.ok) {
+        return null;
+      }
+
+      const data: any = await response.json();
+      if (data && Array.isArray(data.data) && data.data.length > 0) {
+        return data.data[0];
+      }
+    } catch {
+      // Falha na consulta de idempotência deixa seguir o fluxo normal
+    }
+
+    return null;
+  }
+
   // Cria uma cobrança (PIX ou Cartão de Crédito via Token PCI-DSS)
   async createPayment(
     input: AsaasPaymentInput,

@@ -72,6 +72,7 @@ describe('CORS Configuration (cors.config)', () => {
       );
       expect(prodOptions.optionsSuccessStatus).toBe(204);
       expect(prodOptions.allowedHeaders).toContain('Authorization');
+      expect(prodOptions.allowedHeaders).toContain('Idempotency-Key');
       expect(prodOptions.allowedHeaders).not.toContain('x-user-id');
 
       const testOptions = getCorsOptions(undefined, 'test');
