@@ -23,9 +23,16 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/load-tests:/work" -w /work
   -Jusers=5 -Jramp=5 \
   -l reports/smoke-5.jtl -e -o reports/smoke-5-html
 
-# 100 usuários simultâneos (PIX completo)
+# 100 usuários simultâneos (PIX completo com Webhook REAL disparado pelo Asaas Sandbox)
 docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/load-tests:/work" -w /work \
-  -e JVM_ARGS="-Xms1g -Xmx4g -Djava.net.preferIPv4Stack=true -Djava.util.prefs.userRoot=/tmp" \
+  -e HOME=/tmp -e JVM_ARGS="-Xms1g -Xmx4g -Djava.net.preferIPv4Stack=true -Djava.util.prefs.userRoot=/tmp -Duser.home=/tmp" \
+  alpine/jmeter -n -t syncflow-load.jmx -q data/env.properties \
+  -Jpayment_mode=asaas_sandbox -Jusers=100 -Jramp=30 -Jpoll_max=90 \
+  -l reports/pix-100-asaas.jtl -e -o reports/pix-100-asaas-html
+
+# 100 usuários simultâneos (PIX completo — webhook direto)
+docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/load-tests:/work" -w /work \
+  -e HOME=/tmp -e JVM_ARGS="-Xms1g -Xmx4g -Djava.net.preferIPv4Stack=true -Djava.util.prefs.userRoot=/tmp -Duser.home=/tmp" \
   alpine/jmeter -n -t syncflow-load.jmx -q data/env.properties \
   -Jusers=100 -Jramp=60 \
   -l reports/load-100.jtl -e -o reports/load-100-html
