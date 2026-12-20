@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   calcOrder,
   getCategoryBatchStatus,
@@ -109,9 +109,14 @@ export default function RegistrationForm({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionError, setSubmissionError] = useState('');
   const [registrationId, setRegistrationId] = useState('');
+  const idempotencyKeyRef = useRef<string | null>(null);
 
   // Métodos de Pagamento e Cartão
   const [paymentMethod, setPaymentMethod] = useState<'PIX' | 'CREDIT_CARD'>('PIX');
+
+  useEffect(() => {
+    idempotencyKeyRef.current = null;
+  }, [selectedCategoryId, paymentMethod, appliedCoupon?.code]);
   const [cardNumber, setCardNumber] = useState('');
   const [cardHolderName, setCardHolderName] = useState('');
   const [cardExpiry, setCardExpiry] = useState('');
@@ -398,11 +403,19 @@ export default function RegistrationForm({
         };
       }
 
+      if (!idempotencyKeyRef.current) {
+        idempotencyKeyRef.current =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+      }
+
       const response = await fetch(`${activeApiUrl}/api/registrations`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'Idempotency-Key': idempotencyKeyRef.current,
         },
         body: JSON.stringify(payload),
       });
@@ -410,10 +423,15 @@ export default function RegistrationForm({
       if (!response.ok) {
         const errData = await response.json().catch(() => ({ message: 'Falha ao registrar' }));
         const errMsg = Array.isArray(errData.message) ? errData.message[0] : errData.message;
+        // Em erros de validação (4xx exceto 409), gera nova chave para a próxima correção do usuário
+        if (response.status >= 400 && response.status < 500 && response.status !== 409) {
+          idempotencyKeyRef.current = null;
+        }
         throw new Error(errMsg);
       }
 
       const data = await response.json();
+      idempotencyKeyRef.current = null;
       setRegistrationId(data.id);
       setAmount(isFree ? 0 : orderCalc.total);
       setPaymentStatus('PENDING');
@@ -427,13 +445,23 @@ export default function RegistrationForm({
     }
   };
 
-  // Polling para acompanhar processamento da fila de reserva (gratuito ou pago)
+  // Polling com backoff progressivo e jitter para acompanhar processamento da fila
   useEffect(() => {
     if (step !== 4 || !registrationId || paymentStatus === 'PAID') return;
 
-    let timer: NodeJS.Timeout;
+    let timer: ReturnType<typeof setTimeout>;
+    let cancelled = false;
+    let attempt = 0;
+
+    const getNextDelayMs = (currentAttempt: number): number => {
+      if (currentAttempt <= 3) return 2000 + Math.floor(Math.random() * 500);
+      if (currentAttempt <= 8) return 3500 + Math.floor(Math.random() * 800);
+      return 5000 + Math.floor(Math.random() * 1000);
+    };
 
     const pollStatus = async () => {
+      if (cancelled) return;
+      attempt += 1;
       try {
         const token = await getClerkToken();
         const response = await fetch(`${activeApiUrl}/api/registrations/${registrationId}`, {
@@ -442,9 +470,19 @@ export default function RegistrationForm({
           },
         });
 
-        if (!response.ok) return;
+        if (cancelled) return;
+
+        if (!response.ok) {
+          if (response.status === 401 || response.status === 403 || response.status === 404) {
+            return;
+          }
+          setPollingAttempts((prev) => prev + 1);
+          timer = setTimeout(pollStatus, getNextDelayMs(attempt));
+          return;
+        }
 
         const data = await response.json();
+        if (cancelled) return;
 
         setPaymentStatus(data.paymentStatus);
         setAmount(Number(data.amountPaid));
@@ -459,22 +497,26 @@ export default function RegistrationForm({
           return;
         }
 
-        if (data.status === 'CANCELLED' || data.status === 'EXPIRED') {
+        if (data.status === 'CANCELLED' || data.status === 'EXPIRED' || data.status === 'REJECTED') {
           setPaymentStatus('FAILED');
           return;
         }
 
         setPollingAttempts((prev) => prev + 1);
-        timer = setTimeout(pollStatus, 2000);
+        timer = setTimeout(pollStatus, getNextDelayMs(attempt));
       } catch (err) {
+        if (cancelled) return;
         console.error('Erro no polling:', err);
-        timer = setTimeout(pollStatus, 3000);
+        timer = setTimeout(pollStatus, getNextDelayMs(attempt));
       }
     };
 
     pollStatus();
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [step, registrationId, paymentStatus]);
 
   useEffect(() => {

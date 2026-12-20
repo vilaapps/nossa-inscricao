@@ -1,0 +1,7 @@
+# Dados gerados localmente com tokens/credenciais (nunca commitar)
+data/
+# Resultados e relatórios HTML das rodadas
+reports/
+*.jtl
+*.log
+*.properties

@@ -13,7 +13,39 @@ import {
 } from '@syncflow/shared';
 import { cleanupExpiredRegistrations } from './cleanup-expired-registrations.processor';
 
-// Processador da fila de inscrições concorrentes com locks pessimistas
+const TX_OPTIONS = {
+  maxWait: 15_000,
+  timeout: 15_000,
+};
+
+type PostCommitAction =
+  | { kind: 'SKIP' }
+  | {
+      kind: 'FREE_CONFIRMED';
+      to: string;
+      userName: string;
+      eventTitle: string;
+      eventDate: Date;
+      eventLocation: string | null;
+      eventHasKit: boolean;
+      athleteCpf: string;
+      athleteBirthDate: Date | null;
+      athleteGender: string | null;
+      categoryName: string;
+      batchName: string;
+      shirtSize: string | null;
+      receiptCode: string;
+    }
+  | {
+      kind: 'PAID_PENDING';
+      paymentJobData: PaymentJobData;
+    }
+  | {
+      kind: 'REJECTED';
+      emailJobData: EmailJobData;
+    };
+
+// Processador da fila de inscrições concorrentes com locks pessimistas enxutos
 export async function processRegistration(job: Job<RegistrationJobData>): Promise<void> {
   if (job.name === 'cleanup-expired-registrations') {
     await cleanupExpiredRegistrations();
@@ -22,7 +54,8 @@ export async function processRegistration(job: Job<RegistrationJobData>): Promis
 
   const { registrationId, userId, eventId, categoryId, batchId, tenantId, couponCode } = job.data;
 
-  await prisma.$transaction(async (tx) => {
+  // Transação restrita a operações de banco para liberar locks FOR UPDATE o quanto antes
+  const postCommitAction: PostCommitAction = await prisma.$transaction(async (tx) => {
     // 1. Lock pessimista (SELECT ... FOR UPDATE) nas linhas concorridas do PostgreSQL
     const [event] = await tx.$queryRaw<any[]>`
       SELECT * FROM "Event" WHERE id = ${eventId} FOR UPDATE
@@ -57,7 +90,7 @@ export async function processRegistration(job: Job<RegistrationJobData>): Promis
 
     // Se já foi processado anteriormente (duplicidade/timeout), ignora
     if (registration.status !== 'QUEUED') {
-      return;
+      return { kind: 'SKIP' };
     }
 
     // 3. Validação lógica de lote sob lock e de estoque de vagas
@@ -160,59 +193,26 @@ export async function processRegistration(job: Job<RegistrationJobData>): Promis
           },
         });
 
-        // Gera comprovante PDF para anexar no e-mail (falha não bloqueia confirmação)
-        let attachments: any[] | undefined = undefined;
-        try {
-          const rawShirtSize = metadataObj.shirtSize || metadataObj.complementaryData?.shirtSize || null;
-          const pdfBuffer = await renderReceiptPdf({
-            receiptCode,
-            eventName: event.title,
-            eventDate: event.date,
-            eventLocation: event.location,
-            athleteName: registration.user.name || 'Participante',
-            athleteCpf: registration.user.cpf || metadataObj.cpf || '',
-            athleteBirthDate: registration.athleteBirthDate,
-            athleteGender: registration.athleteGender,
-            categoryName: category.name,
-            batchName: batch.name,
-            shirtSize: event.hasKit ? rawShirtSize : null,
-            amountPaid: 0,
-            verificationUrl: `${process.env.WEB_URL || 'https://nossainscricao.com.br'}/verificar/${receiptCode}`,
-            issuedAt: new Date(),
-          });
-          attachments = [
-            {
-              filename: `comprovante-${receiptCode}.pdf`,
-              content: pdfBuffer.toString('base64'),
-            },
-          ];
-        } catch (pdfErr) {
-          console.error(`[RegistrationProcessor] Falha ao gerar PDF de comprovante:`, pdfErr);
-        }
-
-        // Enfileira confirmação por e-mail sem passar por gateway de pagamento
-        const emailQueue = getQueue(QueueName.EMAIL);
-        const emailJobData: EmailJobData = {
+        const rawShirtSize = metadataObj.shirtSize || metadataObj.complementaryData?.shirtSize || null;
+        return {
+          kind: 'FREE_CONFIRMED',
           to: registration.user.email,
-          subject: `Inscrição Confirmada — ${event.title}`,
-          templateId: 'REGISTRATION_CONFIRMED',
-          tenantId,
-          variables: {
-            userName: registration.user.name || 'Participante',
-            athleteName: registration.user.name || 'Participante',
-            eventName: event.title,
-            eventTitle: event.title,
-            receiptCode,
-            isFree: 'true',
-          },
-          attachments,
+          userName: registration.user.name || 'Participante',
+          eventTitle: event.title,
+          eventDate: event.date,
+          eventLocation: event.location,
+          eventHasKit: Boolean(event.hasKit),
+          athleteCpf: (registration.user as any).cpf || metadataObj.cpf || '',
+          athleteBirthDate: registration.athleteBirthDate,
+          athleteGender: registration.athleteGender,
+          categoryName: category.name,
+          batchName: batch.name,
+          shirtSize: event.hasKit ? rawShirtSize : null,
+          receiptCode,
         };
-
-        await emailQueue.add('send-email', emailJobData);
-        return;
       }
 
-      // 3.3 Fluxo Pago -> PENDING e enfileiramento na payment-queue
+      // 3.3 Fluxo Pago -> PENDING (enfileiramento ocorre pós-commit)
       await tx.registration.update({
         where: { id: registrationId },
         data: {
@@ -224,7 +224,6 @@ export async function processRegistration(job: Job<RegistrationJobData>): Promis
         },
       });
 
-      const paymentQueue = getQueue(QueueName.PAYMENT);
       const method: 'PIX' | 'CREDIT_CARD' = metadataObj.paymentMethod === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX';
 
       const paymentJobData: PaymentJobData = {
@@ -246,55 +245,112 @@ export async function processRegistration(job: Job<RegistrationJobData>): Promis
         paymentJobData.creditCardLast4 = metadataObj.creditCardLast4 || null;
       }
 
-      await paymentQueue.add('process-payment', paymentJobData);
-
-    } else {
-      // 3.4 Vagas Esgotadas ou Lote Encerrado/Não Aberto -> Reprovado
-      await tx.registration.update({
-        where: { id: registrationId },
-        data: {
-          status: 'REJECTED',
-        },
-      });
-
-      const emailQueue = getQueue(QueueName.EMAIL);
-
-      if (isEventNotStarted || isBatchNotStarted) {
-        await emailQueue.add('send-email', {
-          to: registration.user.email,
-          subject: 'Inscrição Não Concluída - Lote Ainda Não Aberto',
-          templateId: 'REGISTRATION_BATCH_NOT_STARTED',
-          tenantId,
-          variables: {
-            userName: registration.user.name || 'Participante',
-            eventName: event.title,
-            batchName: batch.name,
-          },
-        });
-      } else if (isBatchDateExpired || isBatchSoldOut) {
-        await emailQueue.add('send-email', {
-          to: registration.user.email,
-          subject: 'Inscrição Não Concluída - Lote Encerrado',
-          templateId: 'REGISTRATION_BATCH_CLOSED',
-          tenantId,
-          variables: {
-            userName: registration.user.name || 'Participante',
-            eventName: event.title,
-            batchName: batch.name,
-          },
-        });
-      } else {
-        await emailQueue.add('send-email', {
-          to: registration.user.email,
-          subject: 'Inscrição Não Concluída - Vagas Esgotadas',
-          templateId: 'REGISTRATION_REJECTED_OUT_OF_SLOTS',
-          tenantId,
-          variables: {
-            userName: registration.user.name || 'Participante',
-            eventName: event.title,
-          },
-        });
-      }
+      return { kind: 'PAID_PENDING', paymentJobData };
     }
-  });
+
+    // 3.4 Vagas Esgotadas ou Lote Encerrado/Não Aberto -> Reprovado
+    await tx.registration.update({
+      where: { id: registrationId },
+      data: {
+        status: 'REJECTED',
+      },
+    });
+
+    const userName = registration.user.name || 'Participante';
+    let emailJobData: EmailJobData;
+
+    if (isEventNotStarted || isBatchNotStarted) {
+      emailJobData = {
+        to: registration.user.email,
+        subject: 'Inscrição Não Concluída - Lote Ainda Não Aberto',
+        templateId: 'REGISTRATION_BATCH_NOT_STARTED',
+        tenantId,
+        variables: {
+          userName,
+          eventName: event.title,
+          batchName: batch.name,
+        },
+      };
+    } else if (isBatchDateExpired || isBatchSoldOut) {
+      emailJobData = {
+        to: registration.user.email,
+        subject: 'Inscrição Não Concluída - Lote Encerrado',
+        templateId: 'REGISTRATION_BATCH_CLOSED',
+        tenantId,
+        variables: {
+          userName,
+          eventName: event.title,
+          batchName: batch.name,
+        },
+      };
+    } else {
+      emailJobData = {
+        to: registration.user.email,
+        subject: 'Inscrição Não Concluída - Vagas Esgotadas',
+        templateId: 'REGISTRATION_REJECTED_OUT_OF_SLOTS',
+        tenantId,
+        variables: {
+          userName,
+          eventName: event.title,
+        },
+      };
+    }
+
+    return { kind: 'REJECTED', emailJobData };
+  }, TX_OPTIONS);
+
+  // 4. Efeitos colaterais (PDF + Redis/BullMQ) executados FORA da transação (locks já liberados)
+  if (postCommitAction.kind === 'FREE_CONFIRMED') {
+    let attachments: any[] | undefined = undefined;
+    try {
+      const pdfBuffer = await renderReceiptPdf({
+        receiptCode: postCommitAction.receiptCode,
+        eventName: postCommitAction.eventTitle,
+        eventDate: postCommitAction.eventDate,
+        eventLocation: postCommitAction.eventLocation,
+        athleteName: postCommitAction.userName,
+        athleteCpf: postCommitAction.athleteCpf,
+        athleteBirthDate: postCommitAction.athleteBirthDate,
+        athleteGender: postCommitAction.athleteGender,
+        categoryName: postCommitAction.categoryName,
+        batchName: postCommitAction.batchName,
+        shirtSize: postCommitAction.shirtSize,
+        amountPaid: 0,
+        verificationUrl: `${process.env.WEB_URL || 'https://nossainscricao.com.br'}/verificar/${postCommitAction.receiptCode}`,
+        issuedAt: new Date(),
+      });
+      attachments = [
+        {
+          filename: `comprovante-${postCommitAction.receiptCode}.pdf`,
+          content: pdfBuffer.toString('base64'),
+        },
+      ];
+    } catch (pdfErr) {
+      console.error(`[RegistrationProcessor] Falha ao gerar PDF de comprovante:`, pdfErr);
+    }
+
+    const emailQueue = getQueue(QueueName.EMAIL);
+    const emailJobData: EmailJobData = {
+      to: postCommitAction.to,
+      subject: `Inscrição Confirmada — ${postCommitAction.eventTitle}`,
+      templateId: 'REGISTRATION_CONFIRMED',
+      tenantId,
+      variables: {
+        userName: postCommitAction.userName,
+        athleteName: postCommitAction.userName,
+        eventName: postCommitAction.eventTitle,
+        eventTitle: postCommitAction.eventTitle,
+        receiptCode: postCommitAction.receiptCode,
+        isFree: 'true',
+      },
+      attachments,
+    };
+    await emailQueue.add('send-email', emailJobData);
+  } else if (postCommitAction.kind === 'PAID_PENDING') {
+    const paymentQueue = getQueue(QueueName.PAYMENT);
+    await paymentQueue.add('process-payment', postCommitAction.paymentJobData);
+  } else if (postCommitAction.kind === 'REJECTED') {
+    const emailQueue = getQueue(QueueName.EMAIL);
+    await emailQueue.add('send-email', postCommitAction.emailJobData);
+  }
 }

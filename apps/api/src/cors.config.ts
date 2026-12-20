@@ -49,6 +49,7 @@ export function getCorsOptions(
     'X-Requested-With',
     'Accept',
     'Origin',
+    'Idempotency-Key',
   ];
 
   if (nodeEnv === 'test') {

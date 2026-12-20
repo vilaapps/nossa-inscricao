@@ -1575,4 +1575,55 @@ describe('Registration Processor', () => {
       data: { status: 'REJECTED' },
     });
   });
+
+  // deve executar enfileiramento fora da transação (pós-commit) com timeout de 15s
+  it('should execute queue side-effects outside prisma.$transaction with 15s timeout options', async () => {
+    // Arrange
+    const callOrder: string[] = [];
+    const job = createMockJob({
+      registrationId: 'reg_post_commit',
+      userId: 'usr_1',
+      eventId: 'evt_1',
+      categoryId: 'cat_1',
+      batchId: 'bat_1',
+      tenantId: 'ten_1',
+    });
+
+    vi.mocked(mockQueue.add).mockImplementationOnce(async () => {
+      callOrder.push('queue.add');
+      return { id: 'job-1' } as any;
+    });
+
+    vi.mocked(prisma.$transaction).mockImplementationOnce(async (callback: any, options: any) => {
+      expect(options).toEqual({ maxWait: 15_000, timeout: 15_000 });
+      const tx = {
+        $queryRaw: vi.fn()
+          .mockResolvedValueOnce([{ id: 'evt_1', title: 'Corrida', status: 'PUBLISHED', availableSlots: 10 }])
+          .mockResolvedValueOnce([{ id: 'cat_1', name: '5K', availableSlots: 10 }])
+          .mockResolvedValueOnce([{ id: 'bat_1', name: 'Lote 1', type: 'QUANTITY', soldQuantity: 0, maxQuantity: 10, price: 100 }]),
+        event: { update: vi.fn() },
+        category: { update: vi.fn() },
+        batch: { update: vi.fn() },
+        tenant: { findUnique: vi.fn().mockResolvedValue({ commissionRate: 0 }) },
+        registration: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: 'reg_post_commit',
+            status: 'QUEUED',
+            user: { email: 'a@b.com', name: 'Atleta' },
+            metadata: { paymentMethod: 'PIX', cpf: '12345678900' },
+          }),
+          update: vi.fn(),
+        },
+      };
+      const res = await callback(tx as any);
+      callOrder.push('tx.committed');
+      return res;
+    });
+
+    // Act
+    await processRegistration(job);
+
+    // Assert
+    expect(callOrder).toEqual(['tx.committed', 'queue.add']);
+  });
 });

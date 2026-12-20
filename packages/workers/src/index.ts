@@ -32,24 +32,33 @@ async function bootstrap(): Promise<void> {
     stalledInterval: 300000,
   };
 
+  const registrationConcurrency =
+    Number(process.env.REGISTRATION_WORKER_CONCURRENCY) || 10;
+  const paymentConcurrency =
+    Number(process.env.PAYMENT_WORKER_CONCURRENCY) || 10;
+  const webhookConcurrency =
+    Number(process.env.WEBHOOK_WORKER_CONCURRENCY) || 10;
+  const emailConcurrency =
+    Number(process.env.EMAIL_WORKER_CONCURRENCY) || 5;
+
   const registrationWorker = new Worker(QueueName.REGISTRATION, processRegistration, {
     ...baseWorkerOptions,
-    concurrency: 10,
+    concurrency: registrationConcurrency,
   });
 
   const paymentWorker = new Worker(QueueName.PAYMENT, processPayment, {
     ...baseWorkerOptions,
-    concurrency: 5,
+    concurrency: paymentConcurrency,
   });
 
   const webhookWorker = new Worker(QueueName.WEBHOOK, processWebhook, {
     ...baseWorkerOptions,
-    concurrency: 5,
+    concurrency: webhookConcurrency,
   });
 
   const emailWorker = new Worker(QueueName.EMAIL, processEmail, {
     ...baseWorkerOptions,
-    concurrency: 5,
+    concurrency: emailConcurrency,
   });
 
   workers.push(registrationWorker, paymentWorker, webhookWorker, emailWorker);

@@ -64,12 +64,17 @@ describe('RegistrationsController', () => {
       const mockResponse = { id: 'reg_1', status: 'QUEUED' };
       mockRegistrationsService.create.mockResolvedValueOnce(mockResponse);
 
-      const result = await controller.create(mockReq, dto as any);
+      const result = await controller.create(
+        mockReq,
+        dto as any,
+        'idem-key-123',
+      );
 
       expect(registrationsService.create).toHaveBeenCalledWith(
         'usr_clerk_123',
         dto,
         '198.51.100.5',
+        'idem-key-123',
       );
       expect(result).toEqual(mockResponse);
     });
@@ -84,6 +89,7 @@ describe('RegistrationsController', () => {
         'usr_clerk_123',
         { eventId: 'evt_1' },
         '127.0.0.1',
+        undefined,
       );
     });
   });

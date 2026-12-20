@@ -9,6 +9,11 @@ export function getQueue(name: QueueName): Queue {
     queues[name] = new Queue(name, {
       connection: redisConnection,
       defaultJobOptions: {
+        attempts: 3,
+        backoff: {
+          type: 'exponential',
+          delay: 5000,
+        },
         removeOnComplete: true,
         removeOnFail: {
           count: 50,
