@@ -621,7 +621,10 @@ describe('Webhook Processor', () => {
     await processWebhook(job);
 
     // Assert
-    expect(prisma.$transaction).toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      maxWait: 15_000,
+      timeout: 15_000,
+    });
   });
 
   // deve retornar silenciosamente para eventos nao tratados como criacao da cobranca

@@ -135,6 +135,51 @@ Em **250 e 500 VUs**, a latência escalou **exatamente** de forma linear com a q
 
 ---
 
-## 4. Próxima Rodada (Pós-Correções)
+## 4. Comparativo Antes × Depois (Baseline v1 × Otimizado v2)
 
-Depois de aplicar as correções **P0 + P1** (código + `DATABASE_URL` no Railway), basta re-executar o mesmo plano [syncflow-load.jmx](syncflow-load.jmx) nos degraus **100 → 250 → 500 (Free e PIX) + Race 200→50** para comparar **Antes × Depois** com dados exatos.
+> **O que mudou entre v1 e v2:**
+> - **Infra (`ERR-01`):** `DATABASE_URL` na porta `6543` (`?pgbouncer=true&connection_limit=7&pool_timeout=20` na API e `connection_limit=5` no Worker)
+> - **Código (`cd996fa` / PR #14):** lock `FOR UPDATE` sem PDF/Redis dentro da transação + timeout 15s (`ERR-05`), retry padrão 3× + idempotência Asaas (`ERR-02`), `Idempotency-Key` via Redis (`ERR-07`), paralelização + cache curto 5s/60s + corte de 50% das queries em `findOne`/`receipt` (`ERR-08/09`), backoff+jitter no front e concorrência aumentada nos workers.
+
+| Cenário | Métrica | Antes (v1) | Depois (v2) | Ganho | Relatório v2 |
+|---|---|---:|---:|---|---|
+| **PIX 100 VUs** | Confirmados até PDF | 46/100 *(26 jobs `payment` failed)* | **100/100** *(0 jobs failed)* | **100% sucesso (+117%)** | [pix-100-v2](reports/pix-100-v2-html/index.html) |
+| **PIX 100 VUs** | Erro POST / Global | 21,0% / 5,5% | **0,0% / 0,0%** | **Zerado (1.586/1.586 OK)** | |
+| **PIX 100 VUs** | Duração total | 6m14s | **1m08s** | **5,5× mais rápido** | |
+| **Corrida 200→50** | Erros HTTP 500 | 44,0% (88/200) · 2 jobs failed | **3,5% (7/200)** · **0 jobs failed** | **-92% erros · 0 overselling** | [race-200-v2](reports/race-200-v2-html/index.html) |
+| **PDF 250 VUs** | Erros HTTP 500 | 2,4% (6/250) | **0,0% (250/250 OK)** | **Zerado (p50 573ms)** | [pdf-250-v2](reports/pdf-250-v2-html/index.html) |
+| **Free 250 VUs** | Erro POST / Global | 42,4% / 30,3% *(10× 502, 11 failed)* | **4,8% / 1,5%** *(0× 502, 0 failed)* | **-95% erro global** | [free-250-v2](reports/free-250-v2-html/index.html) |
+| **Free 250 VUs** | Confirmados / PDFs OK | 133 / 99 | **238 / 235** | **+137% PDFs · 0 fantasmas** | |
+| **Free 500 VUs** | Timeouts 60s / Fantasmas | 335 timeouts / 237 fantasmas | **0 timeouts / 0 fantasmas** | **Eliminados** | [free-500-v2](reports/free-500-v2-html/index.html) |
+| **Free 500 VUs** | p50 Poll / PDF / POST | 29,7s / 45,4s / 60,1s | **2,03s / 5,05s / 30,8s** | **14,6× / 9× / 2× mais rápido** | |
+| **Free 500 VUs** | Throughput / PDFs OK | 4,6 req/s / 130 PDFs | **15,9 req/s / 308 PDFs** | **3,5× vazão / +137% PDFs** | |
+| **PIX 250 VUs** | p50 POST / Erro POST | 36,1s / 2 timeouts | **8,74s / 0,0% (250/250 OK)** | **4,1× mais rápido / 0 erro POST** | [pix-250-v2](reports/pix-250-v2-html/index.html) |
+| **PIX 250 VUs** | p50 Poll / Throughput | 13–17s / 10,6 req/s | **2,0–6,1s / 20,0 req/s** | **~2× vazão** | |
+| **PIX 500 VUs** | Timeouts 60s / Fantasmas | 313 timeouts / 275 fantasmas | **0 timeouts / 0 fantasmas** | **Eliminados** | [pix-500-v2](reports/pix-500-v2-html/index.html) |
+| **PIX 500 VUs** | POST OK / Confirmados / PDF | 188 / 181 / 174 | **339 / 251 / 251** | **+80% POSTs / +44% PDFs** | |
+| **PIX 500 VUs** | p50 POST / Poll / PDF | 60,1s / 22–37s / 26,6s | **26,1s / 0,47s–8,7s / 9,8s** | **2,3× a 40× mais rápido** | |
+| **PIX 500 VUs** | Throughput / Erro Global | 7,1 req/s / 21,6% | **24,1 req/s / 5,1%** | **3,4× vazão / -76% erros** | |
+
+---
+
+## 5. Novos Achados no Re-teste v2 (O que falta para 500 VUs com 0% erro)
+
+### 🔴 ERR-10 — `webhook.processor.ts` ainda usa `maxWait: 2000ms` (default do Prisma)
+- **Onde ocorreu:** `pix-250-v2` (37 jobs falhos) e `pix-500-v2` (64 jobs falhos) — foram **100% das falhas** de todas as filas BullMQ na bateria v2 (`registration-queue` e `payment-queue` tiveram **0 falhas** em todos os cenários!).
+- **Erro exato:** `Transaction API error: Unable to start a transaction in the given time.`
+- **Causa:** `packages/workers/src/processors/webhook.processor.ts` (L55) chama `prisma.$transaction(...)` sem `{ maxWait: 15_000, timeout: 15_000 }`, enquanto 10 workers concorrentes disputam `connection_limit=5` conexões do Worker.
+- **Correção rápida:** Adicionar `{ maxWait: 15_000, timeout: 15_000 }` no `prisma.$transaction` de `webhook.processor.ts` (mesma correção que zerou falhas no `registration.processor.ts`) e, enquanto estiver no Supabase Free, usar `WEBHOOK_WORKER_CONCURRENCY=5`.
+
+### 🟡 Oportunidade de código — Single-Flight no cache frio (Spike puro)
+- No `race-200-v2` (200 requisições no mesmo milissegundo com cache frio), todas dispararam cache miss juntas. Compartilhar a `Promise` em voo por chave (`inFlight` map) elimina o pico inicial no segundo 0 de abertura de vendas.
+
+### 🟠 Limite físico comprovado do Supabase Free Nano em 500 VUs
+- No **Supabase Free** (limite 15 conexões + CPU Nano compartilhada em `us-west-2`), o sistema otimizado agora:
+  - **Passa 100 VUs PIX com 0,0% de erro** (1.586/1.586 OK em 1m08s).
+  - **Passa 250 VUs PIX com 0,0% de erro no POST** (250/250 criados; só os 37 webhooks afetados por `ERR-10`).
+  - **Atinge o teto físico do banco Free em 500 VUs** (~32–36% de `pool_timeout=20s` no POST, agora falhando limpo sem criar inscrições fantasmas nem cobranças órfãs).
+- Para **produção com 500+ simultâneos com 0% erro e p95 < 2s**, basta:
+  1. Corrigir `ERR-10` (1 linha em `webhook.processor.ts`).
+  2. Migrar o banco para **Supabase Pro (Small/Medium, pool 60–120+ conexões)** na mesma região da API (com `connection_limit=25` na API e `15` no Worker).
+  3. Ativar Clerk Production e Resend pago.
+

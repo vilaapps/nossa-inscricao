@@ -57,6 +57,8 @@ export class RegistrationsService {
   private readonly eventCache = new Map<string, CacheEntry<any>>();
   private readonly categoryCache = new Map<string, CacheEntry<any>>();
   private readonly batchesCache = new Map<string, CacheEntry<any[]>>();
+  // Coalescência single-flight para evitar cache stampede em aberturas de vendas
+  private readonly inFlightReads = new Map<string, Promise<unknown>>();
 
   constructor(
     @InjectQueue(QueueName.REGISTRATION)
@@ -112,16 +114,38 @@ export class RegistrationsService {
     return await queueWithClient.client;
   }
 
+  private async withSingleFlight<T>(
+    flightKey: string,
+    loader: () => Promise<T>,
+  ): Promise<T> {
+    if (!this.isReadCacheEnabled()) {
+      return loader();
+    }
+    const existing = this.inFlightReads.get(flightKey) as
+      | Promise<T>
+      | undefined;
+    if (existing) {
+      return existing;
+    }
+    const promise = loader().finally(() => {
+      this.inFlightReads.delete(flightKey);
+    });
+    this.inFlightReads.set(flightKey, promise);
+    return promise;
+  }
+
   private async loadUser(userId: string) {
     const cached = this.getFromCache(this.userCache, userId);
     if (cached) {
       return cached;
     }
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (user) {
-      this.setInCache(this.userCache, userId, user, USER_READ_CACHE_TTL_MS);
-    }
-    return user;
+    return this.withSingleFlight(`user:${userId}`, async () => {
+      const user = await this.prisma.user.findUnique({ where: { id: userId } });
+      if (user) {
+        this.setInCache(this.userCache, userId, user, USER_READ_CACHE_TTL_MS);
+      }
+      return user;
+    });
   }
 
   private async loadEvent(eventId: string) {
@@ -129,13 +153,20 @@ export class RegistrationsService {
     if (cached) {
       return cached;
     }
-    const event = await this.prisma.event.findUnique({
-      where: { id: eventId },
+    return this.withSingleFlight(`event:${eventId}`, async () => {
+      const event = await this.prisma.event.findUnique({
+        where: { id: eventId },
+      });
+      if (event) {
+        this.setInCache(
+          this.eventCache,
+          eventId,
+          event,
+          EVENT_READ_CACHE_TTL_MS,
+        );
+      }
+      return event;
     });
-    if (event) {
-      this.setInCache(this.eventCache, eventId, event, EVENT_READ_CACHE_TTL_MS);
-    }
-    return event;
   }
 
   private async loadCategory(eventId: string, categoryId: string) {
@@ -144,18 +175,20 @@ export class RegistrationsService {
     if (cached) {
       return cached;
     }
-    const category = await this.prisma.category.findFirst({
-      where: { id: categoryId, eventId },
+    return this.withSingleFlight(`cat:${key}`, async () => {
+      const category = await this.prisma.category.findFirst({
+        where: { id: categoryId, eventId },
+      });
+      if (category) {
+        this.setInCache(
+          this.categoryCache,
+          key,
+          category,
+          EVENT_READ_CACHE_TTL_MS,
+        );
+      }
+      return category;
     });
-    if (category) {
-      this.setInCache(
-        this.categoryCache,
-        key,
-        category,
-        EVENT_READ_CACHE_TTL_MS,
-      );
-    }
-    return category;
   }
 
   private async loadBatches(eventId: string, categoryId: string) {
@@ -164,27 +197,29 @@ export class RegistrationsService {
     if (cached) {
       return cached;
     }
-    let categoryBatches = await this.prisma.batch.findMany({
-      where: { categoryId, active: true },
-      orderBy: { position: 'asc' },
-    });
-
-    if (categoryBatches.length === 0) {
-      categoryBatches = await this.prisma.batch.findMany({
-        where: { eventId, active: true },
+    return this.withSingleFlight(`batches:${key}`, async () => {
+      let categoryBatches = await this.prisma.batch.findMany({
+        where: { categoryId, active: true },
         orderBy: { position: 'asc' },
       });
-    }
 
-    if (categoryBatches.length > 0) {
-      this.setInCache(
-        this.batchesCache,
-        key,
-        categoryBatches,
-        EVENT_READ_CACHE_TTL_MS,
-      );
-    }
-    return categoryBatches;
+      if (categoryBatches.length === 0) {
+        categoryBatches = await this.prisma.batch.findMany({
+          where: { eventId, active: true },
+          orderBy: { position: 'asc' },
+        });
+      }
+
+      if (categoryBatches.length > 0) {
+        this.setInCache(
+          this.batchesCache,
+          key,
+          categoryBatches,
+          EVENT_READ_CACHE_TTL_MS,
+        );
+      }
+      return categoryBatches;
+    });
   }
 
   private sanitizeRegistrationOutput(
