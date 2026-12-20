@@ -37,7 +37,7 @@ async function bootstrap(): Promise<void> {
   const paymentConcurrency =
     Number(process.env.PAYMENT_WORKER_CONCURRENCY) || 10;
   const webhookConcurrency =
-    Number(process.env.WEBHOOK_WORKER_CONCURRENCY) || 10;
+    Number(process.env.WEBHOOK_WORKER_CONCURRENCY) || 5;
   const emailConcurrency =
     Number(process.env.EMAIL_WORKER_CONCURRENCY) || 5;
 

@@ -9,6 +9,11 @@ import {
   renderReceiptPdf,
 } from '@syncflow/shared';
 
+const TX_OPTIONS = {
+  maxWait: 15_000,
+  timeout: 15_000,
+};
+
 // Processador encarregado de sincronizar o banco com os webhooks do Asaas
 export async function processWebhook(job: Job<WebhookJobData>): Promise<void> {
   const { provider, event, payload } = job.data;
@@ -67,7 +72,7 @@ export async function processWebhook(job: Job<WebhookJobData>): Promise<void> {
             receiptCode,
           },
         });
-      });
+      }, TX_OPTIONS);
 
       // Gera comprovante PDF para anexar no e-mail (falha não bloqueia confirmação)
       let attachments: any[] | undefined = undefined;
@@ -159,7 +164,7 @@ export async function processWebhook(job: Job<WebhookJobData>): Promise<void> {
             paymentStatus: 'FAILED',
           },
         });
-      });
+      }, TX_OPTIONS);
 
       // Envia notificação informando cancelamento por expiração
       const emailJobData: EmailJobData = {
@@ -222,7 +227,7 @@ export async function processWebhook(job: Job<WebhookJobData>): Promise<void> {
             paymentStatus: 'REFUNDED',
           },
         });
-      });
+      }, TX_OPTIONS);
 
       // Envia notificação de reembolso e cancelamento
       const emailJobData: EmailJobData = {

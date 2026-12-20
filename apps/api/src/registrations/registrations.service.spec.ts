@@ -693,5 +693,42 @@ describe('RegistrationsService', () => {
       );
       expect(res.id).toBe('reg_noclient');
     });
+
+    // Deve coalescer leituras simultâneas em cache frio (single-flight) para evitar cache stampede
+    it('should coalesce concurrent cold-cache reads with single-flight promises', async () => {
+      process.env.ENABLE_READ_CACHE_IN_TEST = 'true';
+
+      let resolveEvent!: (v: any) => void;
+      const eventPromise = new Promise((r) => {
+        resolveEvent = r;
+      });
+
+      prisma.user.findUnique = jest
+        .fn()
+        .mockResolvedValue({ id: 'usr_sf', email: 'sf@test.com', name: 'SF' });
+      prisma.event.findUnique = jest.fn().mockReturnValue(eventPromise);
+      prisma.category.findFirst = jest.fn().mockResolvedValue(baseCategory);
+      prisma.batch.findMany = jest.fn().mockResolvedValue([baseBatch]);
+      prisma.registration.create = jest
+        .fn()
+        .mockImplementation(() => Promise.resolve({ id: 'reg_sf' }));
+
+      const pending = Promise.all([
+        service.create('usr_sf', baseDto),
+        service.create('usr_sf', baseDto),
+        service.create('usr_sf', baseDto),
+        service.create('usr_sf', baseDto),
+        service.create('usr_sf', baseDto),
+      ]);
+
+      resolveEvent(baseEvent);
+      const results = await pending;
+
+      expect(results).toHaveLength(5);
+      expect(prisma.event.findUnique).toHaveBeenCalledTimes(1);
+      expect(prisma.category.findFirst).toHaveBeenCalledTimes(1);
+      expect(prisma.batch.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
+    });
   });
 });
