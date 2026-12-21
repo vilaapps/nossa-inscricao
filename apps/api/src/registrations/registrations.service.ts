@@ -12,6 +12,7 @@ import { Queue } from 'bullmq';
 import {
   QueueName,
   RegistrationJobData,
+  canTenantPublishPaidEvent,
   checkCategoryEligibility,
   getCategoryBatchStatus,
 } from '@syncflow/shared';
@@ -156,6 +157,7 @@ export class RegistrationsService {
     return this.withSingleFlight(`event:${eventId}`, async () => {
       const event = await this.prisma.event.findUnique({
         where: { id: eventId },
+        include: { tenant: true },
       });
       if (event) {
         this.setInCache(
@@ -242,6 +244,8 @@ export class RegistrationsService {
     ) {
       const safePayment = { ...(cloned.payment as Record<string, unknown>) };
       delete safePayment.gatewayPaymentId;
+      delete safePayment.splitWalletId;
+      delete safePayment.asaasSplitId;
       cloned.payment = safePayment;
     }
 
@@ -438,6 +442,16 @@ export class RegistrationsService {
 
       const activeBatch = batchStatus.activeBatch;
       const resolvedBatchId = activeBatch.id;
+
+      // 6.5. Guarda Fail-Closed: evento pago de parceiro exige subconta/wallet Asaas APPROVED
+      if (
+        Number(activeBatch.price) > 0 &&
+        !canTenantPublishPaidEvent(event.tenant)
+      ) {
+        throw new UnprocessableEntityException(
+          'Inscrições pagas temporariamente indisponíveis: a conta de recebimento da organização não está ativa.',
+        );
+      }
 
       // 7. Tokenização PCI-DSS em memória para Cartão de Crédito (Zero PAN/CVV no Postgres e no Redis)
       const selectedMethod = dto.paymentMethod || 'PIX';

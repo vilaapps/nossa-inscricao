@@ -1,6 +1,10 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { effectiveFeeRate } from '@syncflow/shared';
+import {
+  isPlatformTenant,
+  resolveParticipantFeeRate,
+  resolveTenantCommissionRate,
+} from '@syncflow/shared';
 import { prisma } from '../../lib/server/prisma';
 import { getOrSyncAuthenticatedUser } from '../../lib/server/auth-guard';
 
@@ -58,12 +62,36 @@ const allTenants = await prisma.tenant.findMany({
       where: { role: 'ORGANIZER', deletedAt: null },
     },
   },
+  orderBy: { createdAt: 'desc' },
 });
 
-// --- Cálculos Estatísticos para Super Admin ---
+// Auditoria de pagamentos com Split Asaas (alertas prioritários + últimos 50)
+const splitPayments = await prisma.payment.findMany({
+  where: {
+    NOT: { splitStatus: 'NOT_APPLICABLE' },
+  },
+  include: {
+    tenant: true,
+    registration: {
+      include: { event: true },
+    },
+  },
+  orderBy: { updatedAt: 'desc' },
+  take: 50,
+});
+
+const splitAlertPayments = splitPayments.filter(
+  (p) =>
+    p.splitStatus === 'BLOCKED_BY_VALUE_DIVERGENCE' ||
+    p.splitStatus === 'CANCELLED',
+);
+
+// --- Cálculos Estatísticos para Super Admin (2 taxas independentes) ---
 let adminStats = {
   totalRevenueGlobal: 0,
-  totalCommissionsGlobal: 0,
+  totalPlatformRevenueGlobal: 0,
+  totalTenantCommissionsGlobal: 0,
+  totalParticipantFeesGlobal: 0,
   totalRegistrationsGlobal: 0,
   confirmedRegistrationsGlobal: 0,
   activeEventsCount: 0,
@@ -73,18 +101,62 @@ events.forEach((event) => {
   if (event.status === 'PUBLISHED') {
     adminStats.activeEventsCount++;
   }
-  const rate = effectiveFeeRate(event, event.tenant) / 100;
+  const participantRate = resolveParticipantFeeRate(event) / 100;
+  const tenantRate = resolveTenantCommissionRate(event.tenant) / 100;
   event.registrations.forEach((reg: any) => {
     adminStats.totalRegistrationsGlobal++;
     if (reg.paymentStatus === 'PAID' || reg.status === 'CONFIRMED') {
       const val = Number(reg.amountPaid);
       adminStats.totalRevenueGlobal += val;
-      const subtotal = val / (1 + rate);
-      adminStats.totalCommissionsGlobal += (val - subtotal);
+
+      const participantFee =
+        reg.payment?.participantFeeAmount !== null &&
+        reg.payment?.participantFeeAmount !== undefined
+          ? Number(reg.payment.participantFeeAmount)
+          : val - val / (1 + participantRate);
+      const subtotal = val - participantFee;
+      const tenantCommission =
+        reg.payment?.tenantCommissionAmount !== null &&
+        reg.payment?.tenantCommissionAmount !== undefined
+          ? Number(reg.payment.tenantCommissionAmount)
+          : subtotal * tenantRate;
+
+      adminStats.totalParticipantFeesGlobal += participantFee;
+      adminStats.totalTenantCommissionsGlobal += tenantCommission;
+      adminStats.totalPlatformRevenueGlobal += participantFee + tenantCommission;
       adminStats.confirmedRegistrationsGlobal++;
     }
   });
 });
+
+function splitBadgeClass(status: string): string {
+  if (status === 'DONE') {
+    return 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400';
+  }
+  if (status === 'BLOCKED_BY_VALUE_DIVERGENCE' || status === 'CANCELLED') {
+    return 'bg-red-500/10 border-red-500/40 text-red-600 dark:text-red-400';
+  }
+  if (status === 'REFUNDED') {
+    return 'bg-zinc-500/10 border-zinc-500/30 text-ink-muted';
+  }
+  return 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400';
+}
+
+function accountBadgeClass(status: string): string {
+  if (status === 'APPROVED') {
+    return 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400';
+  }
+  if (status === 'REJECTED') {
+    return 'bg-red-500/10 border-red-500/40 text-red-600 dark:text-red-400';
+  }
+  if (status === 'AWAITING_APPROVAL') {
+    return 'bg-blue-500/10 border-blue-500/40 text-blue-600 dark:text-blue-400';
+  }
+  if (status === 'PENDING') {
+    return 'bg-amber-500/10 border-amber-500/40 text-amber-600 dark:text-amber-400';
+  }
+  return 'bg-zinc-500/10 border-zinc-500/30 text-ink-muted';
+}
 ---
 
 <BaseLayout title="Painel Geral de Moderação">
@@ -116,11 +188,13 @@ events.forEach((event) => {
       </div>
 
       <div class="bg-surface-alt border border-ink-muted/20 p-5 relative shadow-sm">
-        <div class="text-xs text-ink-muted uppercase tracking-wider font-semibold">Taxa Administrativa (Plataforma)</div>
+        <div class="text-xs text-ink-muted uppercase tracking-wider font-semibold">Receita Plataforma (Split + Taxa Atleta)</div>
         <div class="text-3xl font-bold text-emerald-600 dark:text-emerald-400 mt-2">
-          {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(adminStats.totalCommissionsGlobal)}
+          {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(adminStats.totalPlatformRevenueGlobal)}
         </div>
-        <div class="text-[11px] text-emerald-600 dark:text-emerald-400 uppercase mt-2">Total arrecadado em taxa administrativa</div>
+        <div class="text-[11px] text-ink-muted uppercase mt-2">
+          Tenants: {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(adminStats.totalTenantCommissionsGlobal)} // Atletas: {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(adminStats.totalParticipantFeesGlobal)}
+        </div>
         <div class="absolute top-0 right-0 w-3 h-3 border-t border-r border-ink-muted/20"></div>
       </div>
 
@@ -349,10 +423,10 @@ events.forEach((event) => {
       )}
     </div>
 
-    <!-- Configuração de Tenants e Taxa Administrativa -->
+    <!-- Configuração de Tenants, Taxa Administrativa & Subconta Asaas -->
     <div class="space-y-6">
       <h3 class="font-heading text-lg font-bold text-ink uppercase tracking-wider border-b border-ink-muted/20 pb-4">
-        Parceiros / Taxa Administrativa
+        Parceiros / Taxa do Tenant (Split) &amp; Conta Asaas
       </h3>
 
       <div class="border border-ink-muted/20 overflow-x-auto shadow-sm">
@@ -360,45 +434,220 @@ events.forEach((event) => {
           <thead>
             <tr class="bg-surface text-ink-muted border-b border-ink-muted/20 text-xs uppercase tracking-wider">
               <th class="p-4">Organização (Tenant)</th>
-              <th class="p-4">ID do Tenant</th>
-              <th class="p-4 text-center">E-mail do Responsável</th>
-              <th class="p-4 text-center">Taxa Administrativa (%)</th>
+              <th class="p-4">Responsável</th>
+              <th class="p-4 text-center">Taxa Tenant (% Split)</th>
+              <th class="p-4 text-center">Conta Asaas / KYC</th>
+              <th class="p-4">Wallet ID</th>
               <th class="p-4 text-center">Ações</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-ink-muted/10 bg-surface-alt text-xs">
-            {allTenants.map((item) => (
-              <tr class="hover:bg-surface/50 transition-colors">
-                <td class="p-4 font-bold text-ink uppercase">{item.name}</td>
-                <td class="p-4 text-ink-muted font-mono">{item.id}</td>
-                <td class="p-4 text-center text-ink-muted">{item.users[0]?.email || 'Não cadastrado'}</td>
-                <td class="p-4 text-center w-48">
-                  <div class="flex items-center justify-center gap-2">
-                    <input
-                      type="number"
-                      id={`comissao-${item.id}`}
-                      step="0.01"
-                      min="0"
-                      max="100"
-                      value={Number(item.commissionRate)}
-                      class="w-20 bg-surface border border-ink-muted/30 text-ink text-center px-2 py-1.5 outline-none focus:border-accent transition-colors"
-                    />
-                    <span class="text-ink-muted">%</span>
-                  </div>
-                </td>
-                <td class="p-4 text-center">
-                  <button
-                    onclick={`salvarComissao('${item.id}')`}
-                    class="border border-ink-muted/30 hover:border-accent text-ink-muted hover:text-accent text-xs uppercase px-4 py-2 font-bold tracking-wider transition-colors cursor-pointer"
-                  >
-                    Salvar Taxa
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {allTenants.map((item) => {
+              const platformOwned = isPlatformTenant(item.id);
+              return (
+                <tr class="hover:bg-surface/50 transition-colors">
+                  <td class="p-4">
+                    <div class="font-bold text-ink uppercase">{item.name}</div>
+                    <div class="text-[10px] text-ink-muted">{item.id}</div>
+                  </td>
+                  <td class="p-4 text-ink-muted">{item.users[0]?.email || item.asaasEmail || 'Não cadastrado'}</td>
+                  <td class="p-4 text-center w-44">
+                    <div class="flex items-center justify-center gap-1.5">
+                      <input
+                        type="number"
+                        id={`comissao-${item.id}`}
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        value={Number(item.commissionRate)}
+                        class="w-20 bg-surface border border-ink-muted/30 text-ink text-center px-2 py-1.5 outline-none focus:border-accent transition-colors"
+                      />
+                      <span class="text-ink-muted">%</span>
+                      <button
+                        onclick={`salvarComissao('${item.id}')`}
+                        class="border border-ink-muted/30 hover:border-accent text-ink-muted hover:text-accent text-[10px] uppercase px-2.5 py-1.5 font-bold cursor-pointer"
+                      >
+                        Salvar
+                      </button>
+                    </div>
+                  </td>
+                  <td class="p-4 text-center">
+                    {platformOwned ? (
+                      <span class="bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 px-2.5 py-1 text-[10px] font-extrabold uppercase">
+                        CONTA PRINCIPAL
+                      </span>
+                    ) : (
+                      <div class="flex flex-col items-center gap-1">
+                        <span class={`border px-2.5 py-1 text-[10px] font-extrabold uppercase ${accountBadgeClass(item.asaasAccountStatus)}`}>
+                          {item.asaasAccountStatus}
+                        </span>
+                        <span class="text-[10px] text-ink-muted uppercase">{item.asaasAccountMode}</span>
+                        {item.asaasAccountMode === 'SUBACCOUNT' && (
+                          <div class="text-[10px] text-ink-muted">
+                            COM:{item.asaasCommercialInfoStatus || '-'} | DOC:{item.asaasDocumentationStatus || '-'} | BCO:{item.asaasBankAccountStatus || '-'}
+                          </div>
+                        )}
+                        {(item.asaasCommercialInfoExpiring || item.asaasCommercialInfoExpired) && (
+                          <span class="text-[10px] text-red-600 dark:text-red-400 font-bold uppercase">
+                            ⚠ {item.asaasCommercialInfoExpired ? 'DADOS EXPIRADOS' : 'EXPIRANDO'}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                  <td class="p-4 font-mono text-[11px] text-ink-muted max-w-[180px] truncate" title={item.asaasWalletId || ''}>
+                    {platformOwned ? '—' : (item.asaasWalletId || 'Não informado')}
+                  </td>
+                  <td class="p-4 text-center">
+                    {!platformOwned && (
+                      <div class="flex flex-wrap items-center justify-center gap-1.5">
+                        {item.asaasAccountStatus === 'AWAITING_APPROVAL' && item.asaasWalletId && (
+                          <>
+                            <button
+                              onclick={`aprovarWalletTenant('${item.id}', 'APPROVE')`}
+                              class="bg-emerald-500 hover:bg-emerald-600 text-black text-[10px] uppercase px-2.5 py-1.5 font-extrabold cursor-pointer"
+                            >
+                              Aprovar Wallet
+                            </button>
+                            <button
+                              onclick={`aprovarWalletTenant('${item.id}', 'REJECT')`}
+                              class="bg-red-500 hover:bg-red-600 text-white text-[10px] uppercase px-2.5 py-1.5 font-extrabold cursor-pointer"
+                            >
+                              Reprovar
+                            </button>
+                          </>
+                        )}
+                        <button
+                          onclick={`configurarWalletTenant('${item.id}', '${item.asaasWalletId || ''}')`}
+                          class="border border-blue-500/30 hover:border-blue-500 text-blue-600 dark:text-blue-400 text-[10px] uppercase px-2.5 py-1.5 font-bold cursor-pointer"
+                        >
+                          Definir Wallet
+                        </button>
+                        {item.asaasAccountId && (
+                          <button
+                            onclick={`sincronizarSubconta('${item.id}')`}
+                            class="border border-ink-muted/30 hover:border-accent text-ink-muted hover:text-accent text-[10px] uppercase px-2.5 py-1.5 font-bold cursor-pointer"
+                          >
+                            Sync Asaas
+                          </button>
+                        )}
+                        {item.asaasAccountMode === 'SUBACCOUNT' && item.asaasAccountStatus !== 'APPROVED' && !item.asaasActivationResentAt && (
+                          <button
+                            onclick={`reenviarAtivacaoTenant('${item.id}')`}
+                            class="border border-amber-500/40 hover:border-amber-500 text-amber-600 dark:text-amber-400 text-[10px] uppercase px-2.5 py-1.5 font-bold cursor-pointer"
+                          >
+                            Reenviar Ativação
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
+    </div>
+
+    <!-- Auditoria & Alertas de Split Asaas -->
+    <div class="space-y-6">
+      <h3 class="font-heading text-lg font-bold text-ink uppercase tracking-wider border-b border-ink-muted/20 pb-4 flex items-center gap-2">
+        <span>Auditoria &amp; Alertas de Split Asaas</span>
+        {splitAlertPayments.length > 0 && (
+          <span class="bg-red-500/10 border border-red-500/40 text-red-600 dark:text-red-400 text-xs px-2.5 py-0.5 font-mono font-bold animate-pulse">
+            {splitAlertPayments.length} Alertas Críticos
+          </span>
+        )}
+      </h3>
+
+      {splitAlertPayments.length > 0 && (
+        <div class="bg-red-500/10 border border-red-500/40 p-4 text-xs space-y-1">
+          <div class="font-extrabold uppercase text-red-600 dark:text-red-400">
+            ⚠ Atenção Operacional: Existem Splits Bloqueados por Divergência ou Cancelados
+          </div>
+          <p class="font-sans text-ink-muted">
+            Splits com status <strong class="text-ink">BLOCKED_BY_VALUE_DIVERGENCE</strong> têm prazo de <strong class="text-ink">2 dias úteis</strong> no Asaas para ajuste antes de serem cancelados automaticamente. Utilize a ação "Ajustar Split" na tabela abaixo.
+          </p>
+        </div>
+      )}
+
+      {splitPayments.length === 0 ? (
+        <div class="bg-surface-alt border border-ink-muted/20 p-8 text-center text-ink-muted uppercase shadow-sm">
+          Nenhum pagamento com Split registrado até o momento.
+        </div>
+      ) : (
+        <div class="border border-ink-muted/20 overflow-x-auto shadow-sm">
+          <table class="w-full text-left border-collapse font-mono">
+            <thead>
+              <tr class="bg-surface text-ink-muted border-b border-ink-muted/20 text-xs uppercase tracking-wider">
+                <th class="p-4">Data / Cobrança</th>
+                <th class="p-4">Evento / Tenant</th>
+                <th class="p-4 text-right">Pago / Líq. Asaas</th>
+                <th class="p-4 text-center">% Split</th>
+                <th class="p-4 text-right">Organizador / Plataforma</th>
+                <th class="p-4 text-center">Status Split</th>
+                <th class="p-4 text-center">Ações</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-ink-muted/10 bg-surface-alt text-xs">
+              {splitPayments.map((pay) => (
+                <tr class="hover:bg-surface/50 transition-colors">
+                  <td class="p-4">
+                    <div class="text-ink font-semibold">{new Date(pay.updatedAt).toLocaleString('pt-BR')}</div>
+                    <div class="text-[10px] text-ink-muted">{pay.gatewayPaymentId || pay.id}</div>
+                  </td>
+                  <td class="p-4">
+                    <div class="font-bold text-ink uppercase">{pay.registration?.event?.title || 'Evento'}</div>
+                    <div class="text-[10px] text-ink-muted uppercase">{pay.tenant?.name || pay.tenantId}</div>
+                  </td>
+                  <td class="p-4 text-right">
+                    <div class="text-ink font-bold">
+                      {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(pay.amount))}
+                    </div>
+                    <div class="text-[10px] text-ink-muted">
+                      Líq: {pay.netAmount !== null ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(pay.netAmount)) : '—'}
+                    </div>
+                  </td>
+                  <td class="p-4 text-center font-bold text-ink">
+                    {pay.splitPercentualValue !== null ? `${Number(pay.splitPercentualValue).toFixed(4)}%` : '—'}
+                  </td>
+                  <td class="p-4 text-right">
+                    <div class="text-emerald-600 dark:text-emerald-400 font-bold">
+                      Org: {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(pay.splitActualValue ?? pay.organizerGrossAmount ?? 0))}
+                    </div>
+                    <div class="text-[10px] text-ink-muted">
+                      Plat: {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(pay.platformGrossAmount ?? 0))}
+                    </div>
+                  </td>
+                  <td class="p-4 text-center">
+                    <div class="flex flex-col items-center gap-1">
+                      <span class={`border px-2.5 py-1 text-[10px] font-extrabold uppercase ${splitBadgeClass(pay.splitStatus)}`}>
+                        {pay.splitStatus}
+                      </span>
+                      {pay.splitCancellationReason && (
+                        <span class="text-[10px] text-red-600 dark:text-red-400 max-w-[160px] truncate" title={pay.splitCancellationReason}>
+                          {pay.splitCancellationReason}
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td class="p-4 text-center">
+                    {(pay.splitStatus === 'BLOCKED_BY_VALUE_DIVERGENCE' || pay.splitStatus === 'PENDING') && (
+                      <button
+                        onclick={`ajustarSplit('${pay.id}', '${pay.splitPercentualValue ?? ''}')`}
+                        class="border border-amber-500/40 hover:border-amber-500 text-amber-600 dark:text-amber-400 text-[10px] uppercase px-3 py-1.5 font-extrabold cursor-pointer"
+                      >
+                        Ajustar Split
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   </section>
 
@@ -591,6 +840,104 @@ events.forEach((event) => {
         if (!response.ok) throw new Error(data.message || 'Erro ao excluir evento.');
         await window.cyberAlert('Evento excluído permanentemente!');
         window.location.reload();
+      } catch (err) {
+        await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
+      }
+    }
+
+    async function aprovarWalletTenant(tenantId, action) {
+      const msg = action === 'APPROVE'
+        ? 'Confirmar e aprovar o Wallet ID desta organização para liberar eventos pagos com Split?'
+        : 'Reprovar o Wallet ID informado por esta organização?';
+      if (!await window.cyberConfirm(msg)) return;
+      try {
+        const res = await fetch('/api/admin/asaas/aprovar-wallet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tenantId, action }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Erro ao atualizar carteira.');
+        await window.cyberAlert(`Status atualizado para ${data.asaasAccountStatus}!`);
+        refreshAdminDashboard();
+      } catch (err) {
+        await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
+      }
+    }
+
+    async function configurarWalletTenant(tenantId, currentWallet) {
+      const walletId = await window.cyberPrompt(
+        `Informe o Wallet ID Asaas (UUID) para vincular e aprovar diretamente nesta organização${currentWallet ? ` (atual: ${currentWallet})` : ''}:`
+      );
+      if (!walletId) return;
+      try {
+        const res = await fetch('/api/admin/asaas/aprovar-wallet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tenantId, action: 'SET_WALLET', walletId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Erro ao definir Wallet ID.');
+        await window.cyberAlert('Wallet ID configurado e aprovado com sucesso!');
+        refreshAdminDashboard();
+      } catch (err) {
+        await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
+      }
+    }
+
+    async function sincronizarSubconta(tenantId) {
+      try {
+        const res = await fetch('/api/admin/asaas/sincronizar-subconta', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tenantId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Erro ao sincronizar subconta.');
+        await window.cyberAlert('Dados cadastrais da subconta sincronizados com o Asaas!');
+        refreshAdminDashboard();
+      } catch (err) {
+        await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
+      }
+    }
+
+    async function reenviarAtivacaoTenant(tenantId) {
+      if (!await window.cyberConfirm('Reenviar e-mail de ativação da subconta no Asaas? (Limite de 1 reenvio pelo Asaas)')) return;
+      try {
+        const res = await fetch('/api/organizador/conta-recebimento/reenviar-ativacao', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tenantId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Erro ao reenviar ativação.');
+        await window.cyberAlert(data.message || 'Link reenviado!');
+        refreshAdminDashboard();
+      } catch (err) {
+        await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
+      }
+    }
+
+    async function ajustarSplit(paymentId, currentPct) {
+      const pctInput = await window.cyberPrompt(
+        `Informe o novo percentualValue (0.0001 a 100) para atualizar o Split no Asaas (atual: ${currentPct || 'N/A'}):`
+      );
+      if (!pctInput) return;
+      const percentualValue = parseFloat(pctInput);
+      if (isNaN(percentualValue) || percentualValue <= 0 || percentualValue > 100) {
+        await window.cyberAlert('Percentual inválido. Informe um número entre 0.0001 e 100.');
+        return;
+      }
+      try {
+        const res = await fetch('/api/admin/asaas/reprocessar-split', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paymentId, percentualValue }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Erro ao ajustar Split no Asaas.');
+        await window.cyberAlert(`Split atualizado no Asaas (status: ${data.splitStatus})!`);
+        refreshAdminDashboard();
       } catch (err) {
         await window.cyberAlert(err.message, 'SYSTEM_ERROR', 'error');
       }

@@ -1,10 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { processPayment, clearPaymentProcessorCaches } from './payment.processor';
+import {
+  processPayment,
+  clearPaymentProcessorCaches,
+} from './payment.processor';
 import { prisma } from '../services/prisma.service';
 import { asaasService } from '../services/asaas.service';
 import { getQueue } from '../config/queues';
-import { QueueName } from '@syncflow/shared';
+import { QueueName, PLATFORM_TENANT_ID } from '@syncflow/shared';
 import { Job } from 'bullmq';
+
+const VALID_WALLET = '48548710-9baa-4ec1-a11f-9010193527c6';
 
 vi.mock('../config/queues', () => {
   const mockAdd = vi.fn().mockResolvedValue({ id: 'job-id' });
@@ -50,7 +55,8 @@ describe('Payment Processor', () => {
     clearPaymentProcessorCaches();
   });
 
-  const createMockJob = (data: any, attemptsMade = 0) => ({ data, attemptsMade }) as Job;
+  const createMockJob = (data: any, attemptsMade = 0) =>
+    ({ data, attemptsMade }) as Job;
 
   it('should throw an error if the tenant does not exist', async () => {
     const job = createMockJob({ tenantId: 'ten_none' });
@@ -61,15 +67,66 @@ describe('Payment Processor', () => {
     );
   });
 
-  it('should process payment via PIX, upsert DB record and schedule instructions email', async () => {
+  it('should fail-closed when partner tenant has organizerSplitPercent > 0 without splitConfig', async () => {
+    const job = createMockJob({
+      registrationId: 'reg_no_split',
+      tenantId: 'ten_partner',
+      amount: 100,
+      method: 'PIX',
+      customerEmail: 'a@b.com',
+      customerName: 'Atleta',
+      customerCpf: '52998224725',
+      financialBreakdown: {
+        subtotal: 100,
+        participantFeeRate: 0,
+        participantFee: 0,
+        tenantCommissionRate: 10,
+        tenantCommissionAmount: 10,
+        organizerGrossShare: 90,
+        platformGrossShare: 10,
+        organizerSplitPercent: 90,
+      },
+      splitConfig: null,
+    });
+
+    vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({
+      id: 'ten_partner',
+    } as any);
+
+    await expect(processPayment(job)).rejects.toThrow(
+      'Split configuration required for partner tenant ten_partner',
+    );
+    expect(asaasService.createPayment).not.toHaveBeenCalled();
+  });
+
+  it('should process PIX payment with splitConfig, persist breakdown and schedule instructions email', async () => {
+    const splitConfig = {
+      walletId: VALID_WALLET,
+      percentualValue: 85.7143,
+      externalReference: 'reg_1',
+      description: 'Repasse Corrida',
+    };
+    const financialBreakdown = {
+      subtotal: 100,
+      participantFeeRate: 5,
+      participantFee: 5,
+      tenantCommissionRate: 10,
+      tenantCommissionAmount: 10,
+      organizerGrossShare: 90,
+      platformGrossShare: 15,
+      organizerSplitPercent: 85.7143,
+    };
+
     const job = createMockJob({
       registrationId: 'reg_1',
       tenantId: 'ten_1',
-      amount: 150.0,
+      amount: 105.0,
       method: 'PIX',
       customerEmail: 'customer@test.com',
       customerName: 'Astro Customer',
       customerCpf: '123.456.789-00',
+      financialBreakdown,
+      splitConfig,
     });
 
     vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({
@@ -78,6 +135,8 @@ describe('Payment Processor', () => {
     vi.mocked(asaasService.createCustomer).mockResolvedValueOnce('cus_123');
     vi.mocked(asaasService.createPayment).mockResolvedValueOnce({
       id: 'pay_asaas_123',
+      netValue: 103.01,
+      split: [{ id: 'spl_asaas_1', status: 'PENDING' }],
     });
     vi.mocked(asaasService.getPixQrCode).mockResolvedValueOnce({
       payload: 'pix-copia-e-cola-code',
@@ -89,9 +148,10 @@ describe('Payment Processor', () => {
     expect(asaasService.createPayment).toHaveBeenCalledWith({
       customerId: 'cus_123',
       billingType: 'PIX',
-      value: 150.0,
+      value: 105.0,
       dueDate: expect.any(String),
       externalReference: 'reg_1',
+      split: [splitConfig],
     });
 
     expect(prisma.payment.upsert).toHaveBeenCalledWith({
@@ -100,17 +160,37 @@ describe('Payment Processor', () => {
         tenantId: 'ten_1',
         registrationId: 'reg_1',
         gatewayPaymentId: 'pay_asaas_123',
-        amount: 150.0,
+        amount: 105.0,
         status: 'PENDING',
         method: 'PIX',
         pixQrCode: 'pix-copia-e-cola-code',
         pixExpiration: new Date('2026-06-08T23:59:59.000Z'),
+        netAmount: 103.01,
+        subtotalAmount: 100,
+        participantFeeAmount: 5,
+        tenantCommissionAmount: 10,
+        organizerGrossAmount: 90,
+        platformGrossAmount: 15,
+        splitWalletId: VALID_WALLET,
+        splitPercentualValue: 85.7143,
+        asaasSplitId: 'spl_asaas_1',
+        splitStatus: 'PENDING',
       },
       update: {
         gatewayPaymentId: 'pay_asaas_123',
         status: 'PENDING',
         pixQrCode: 'pix-copia-e-cola-code',
         pixExpiration: new Date('2026-06-08T23:59:59.000Z'),
+        netAmount: 103.01,
+        subtotalAmount: 100,
+        participantFeeAmount: 5,
+        tenantCommissionAmount: 10,
+        organizerGrossAmount: 90,
+        platformGrossAmount: 15,
+        splitWalletId: VALID_WALLET,
+        splitPercentualValue: 85.7143,
+        asaasSplitId: 'spl_asaas_1',
+        splitStatus: 'PENDING',
       },
     });
 
@@ -122,10 +202,10 @@ describe('Payment Processor', () => {
     );
   });
 
-  it('should process CREDIT_CARD via creditCardToken, persist brand/last4, and confirm when CONFIRMED', async () => {
+  it('should process CREDIT_CARD via creditCardToken without split for platform tenant and confirm when CONFIRMED', async () => {
     const job = createMockJob({
       registrationId: 'reg_1',
-      tenantId: 'ten_1',
+      tenantId: PLATFORM_TENANT_ID,
       amount: 250.0,
       method: 'CREDIT_CARD',
       customerEmail: 'customer@test.com',
@@ -138,7 +218,7 @@ describe('Payment Processor', () => {
     });
 
     vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({
-      id: 'ten_1',
+      id: PLATFORM_TENANT_ID,
     } as any);
     vi.mocked(asaasService.createPayment).mockResolvedValueOnce({
       id: 'pay_asaas_456',
@@ -161,7 +241,7 @@ describe('Payment Processor', () => {
     expect(prisma.payment.upsert).toHaveBeenCalledWith({
       where: { registrationId: 'reg_1' },
       create: {
-        tenantId: 'ten_1',
+        tenantId: PLATFORM_TENANT_ID,
         registrationId: 'reg_1',
         gatewayPaymentId: 'pay_asaas_456',
         amount: 250.0,
@@ -169,12 +249,32 @@ describe('Payment Processor', () => {
         method: 'CREDIT_CARD',
         creditCardBrand: 'VISA',
         creditCardLast4: '4242',
+        netAmount: null,
+        subtotalAmount: null,
+        participantFeeAmount: null,
+        tenantCommissionAmount: null,
+        organizerGrossAmount: null,
+        platformGrossAmount: null,
+        splitWalletId: null,
+        splitPercentualValue: null,
+        asaasSplitId: null,
+        splitStatus: 'NOT_APPLICABLE',
       },
       update: {
         gatewayPaymentId: 'pay_asaas_456',
         status: 'PAID',
         creditCardBrand: 'VISA',
         creditCardLast4: '4242',
+        netAmount: null,
+        subtotalAmount: null,
+        participantFeeAmount: null,
+        tenantCommissionAmount: null,
+        organizerGrossAmount: null,
+        platformGrossAmount: null,
+        splitWalletId: null,
+        splitPercentualValue: null,
+        asaasSplitId: null,
+        splitStatus: 'NOT_APPLICABLE',
       },
     });
 
@@ -188,17 +288,18 @@ describe('Payment Processor', () => {
     });
   });
 
-  it('should handle PIX null expirationDate and CREDIT_CARD PENDING or RECEIVED states', async () => {
+  it('should handle PIX null expirationDate, splitStatus fallback when gateway omits split status, and CREDIT_CARD states', async () => {
     vi.mocked(prisma.tenant.findUnique).mockResolvedValue({
       id: 'ten_1',
     } as any);
 
-    // PIX with null expirationDate and existing customer via findCustomer
+    // PIX with null expirationDate, splitConfig present, but Asaas returns empty split array -> fallback 'PENDING'
     vi.mocked(asaasService.findCustomer).mockResolvedValueOnce(
       'cus_existing_123',
     );
     vi.mocked(asaasService.createPayment).mockResolvedValueOnce({
       id: 'pay_pix_null_exp',
+      split: [],
     });
     vi.mocked(asaasService.getPixQrCode).mockResolvedValueOnce({
       payload: 'pix-payload-without-exp',
@@ -214,12 +315,21 @@ describe('Payment Processor', () => {
         customerEmail: 'customer@test.com',
         customerName: 'Astro Customer',
         customerCpf: '12345678900',
+        splitConfig: {
+          walletId: VALID_WALLET,
+          percentualValue: 90,
+          externalReference: 'reg_pix',
+        },
       }),
     );
 
     expect(prisma.payment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ pixExpiration: null }),
+        create: expect.objectContaining({
+          pixExpiration: null,
+          splitStatus: 'PENDING',
+          asaasSplitId: null,
+        }),
       }),
     );
 
@@ -277,10 +387,10 @@ describe('Payment Processor', () => {
     expect(prisma.registration.update).not.toHaveBeenCalled();
   });
 
-  // deve reutilizar cobrança existente no Asaas em retries para evitar duplicidade
   it('should reuse existing Asaas payment by externalReference on retry attempts', async () => {
-    // Arrange
-    vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({ id: 'ten_1' } as any);
+    vi.mocked(prisma.tenant.findUnique).mockResolvedValueOnce({
+      id: 'ten_1',
+    } as any);
     vi.mocked(asaasService.findCustomer).mockResolvedValueOnce('cus_retry_1');
     vi.mocked(asaasService.findPaymentByExternalReference).mockResolvedValueOnce({
       id: 'pay_already_created',
@@ -291,7 +401,6 @@ describe('Payment Processor', () => {
       expirationDate: '2026-12-31T23:59:59.000Z',
     });
 
-    // Act
     await processPayment(
       createMockJob(
         {
@@ -307,22 +416,27 @@ describe('Payment Processor', () => {
       ),
     );
 
-    // Assert
-    expect(asaasService.findPaymentByExternalReference).toHaveBeenCalledWith('reg_retry_1');
+    expect(asaasService.findPaymentByExternalReference).toHaveBeenCalledWith(
+      'reg_retry_1',
+    );
     expect(asaasService.createPayment).not.toHaveBeenCalled();
     expect(prisma.payment.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ gatewayPaymentId: 'pay_already_created' }),
+        create: expect.objectContaining({
+          gatewayPaymentId: 'pay_already_created',
+        }),
       }),
     );
   });
 
-  // deve reutilizar cache de tenant e cliente Asaas entre pagamentos e lidar com chave vazia ou cache cheio
   it('should reuse cached tenant and Asaas customer IDs and handle empty key and cache eviction', async () => {
-    // Arrange
-    vi.mocked(prisma.tenant.findUnique).mockResolvedValue({ id: 'ten_cache' } as any);
+    vi.mocked(prisma.tenant.findUnique).mockResolvedValue({
+      id: 'ten_cache',
+    } as any);
     vi.mocked(asaasService.findCustomer).mockResolvedValueOnce('cus_cached_1');
-    vi.mocked(asaasService.createPayment).mockResolvedValue({ id: 'pay_cache_1' });
+    vi.mocked(asaasService.createPayment).mockResolvedValue({
+      id: 'pay_cache_1',
+    });
     vi.mocked(asaasService.getPixQrCode).mockResolvedValue({
       payload: 'pix-1',
       expirationDate: '2026-12-31T23:59:59.000Z',
@@ -338,15 +452,14 @@ describe('Payment Processor', () => {
       customerCpf: '52998224725',
     };
 
-    // Act: 1ª chamada popula cache; 2ª chamada reutiliza tenant e customer sem consultar novamente
     await processPayment(createMockJob(baseData));
-    await processPayment(createMockJob({ ...baseData, registrationId: 'reg_c2' }));
+    await processPayment(
+      createMockJob({ ...baseData, registrationId: 'reg_c2' }),
+    );
 
-    // Assert
     expect(prisma.tenant.findUnique).toHaveBeenCalledTimes(1);
     expect(asaasService.findCustomer).toHaveBeenCalledTimes(1);
 
-    // Act: chave de cache vazia (sem CPF e sem email)
     vi.mocked(asaasService.createCustomer).mockResolvedValueOnce('cus_nokey');
     await processPayment(
       createMockJob({
@@ -358,7 +471,6 @@ describe('Payment Processor', () => {
     );
     expect(asaasService.createCustomer).toHaveBeenCalledTimes(1);
 
-    // Act: expiração por TTL (entrada existente expira e força nova busca)
     const nowSpy = vi.spyOn(Date, 'now');
     nowSpy.mockReturnValue(1_000_000);
     vi.mocked(asaasService.findCustomer).mockResolvedValueOnce('cus_ttl_1');
@@ -379,9 +491,10 @@ describe('Payment Processor', () => {
       }),
     );
 
-    // Act: despejo acima de MAX_CACHE_ENTRIES
     for (let i = 0; i < 5001; i++) {
-      vi.mocked(asaasService.createPayment).mockResolvedValueOnce({ id: `pay_ev_${i}` });
+      vi.mocked(asaasService.createPayment).mockResolvedValueOnce({
+        id: `pay_ev_${i}`,
+      });
       await processPayment(
         createMockJob({
           ...baseData,

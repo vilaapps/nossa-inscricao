@@ -1,4 +1,8 @@
 import type { APIRoute } from 'astro';
+import {
+  canTenantPublishPaidEvent,
+  isPaidEvent,
+} from '@syncflow/shared';
 import { prisma } from '../../../../lib/server/prisma';
 import {
   getOrSyncAuthenticatedUser,
@@ -29,6 +33,10 @@ export const POST: APIRoute = async ({ request, locals }) => {
 
     const event = await prisma.event.findUnique({
       where: { id: eventId },
+      include: {
+        tenant: true,
+        batches: true,
+      },
     });
 
     if (!event || event.deletedAt) {
@@ -39,6 +47,21 @@ export const POST: APIRoute = async ({ request, locals }) => {
       return jsonResponse(
         { message: 'Apenas eventos em rascunho (DRAFT) podem ser aprovados.' },
         400,
+      );
+    }
+
+    // Guarda Fail-Closed: eventos pagos de parceiros exigem Conta de Recebimento Asaas APPROVED
+    if (
+      isPaidEvent(event.batches) &&
+      !canTenantPublishPaidEvent(event.tenant)
+    ) {
+      const statusLabel = event.tenant?.asaasAccountStatus || 'NOT_CONFIGURED';
+      return jsonResponse(
+        {
+          message: `Não é possível publicar este evento pago: a Conta de Recebimento Asaas da organização está com status "${statusLabel}". É necessário que a subconta ou Wallet ID esteja APPROVED.`,
+          code: 'TENANT_RECEIVING_ACCOUNT_NOT_APPROVED',
+        },
+        422,
       );
     }
 

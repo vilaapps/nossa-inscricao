@@ -90,6 +90,11 @@ describe('RegistrationsService', () => {
     const defaultEvent = {
       id: 'evt_1',
       tenantId: 'ten_1',
+      tenant: {
+        id: 'ten_1',
+        asaasAccountStatus: 'APPROVED',
+        asaasWalletId: '48548710-9baa-4ec1-a11f-9010193527c6',
+      },
       status: 'PUBLISHED',
       date: new Date(Date.now() + 86400000 * 30),
       registrationOpensAt: new Date(Date.now() - 86400000 * 2),
@@ -440,6 +445,48 @@ describe('RegistrationsService', () => {
       });
       expect(fallbackRes).toEqual({ id: 'reg_fallback' });
     });
+
+    it('should fail-closed with 422 on paid batch when partner tenant Asaas account is not APPROVED, while allowing free batches and tenant-platform', async () => {
+      prisma.user.findUnique = jest
+        .fn()
+        .mockResolvedValue({ id: 'usr_1', email: 'u@test.com', name: 'A' });
+      prisma.category.findFirst = jest.fn().mockResolvedValue(defaultCategory);
+      prisma.batch.findMany = jest.fn().mockResolvedValue([defaultBatch]);
+
+      prisma.event.findUnique = jest.fn().mockResolvedValueOnce({
+        ...defaultEvent,
+        tenant: {
+          id: 'ten_1',
+          asaasAccountStatus: 'PENDING',
+          asaasWalletId: '48548710-9baa-4ec1-a11f-9010193527c6',
+        },
+      });
+
+      await expect(service.create('usr_1', validDto)).rejects.toThrow(
+        new UnprocessableEntityException(
+          'Inscrições pagas temporariamente indisponíveis: a conta de recebimento da organização não está ativa.',
+        ),
+      );
+
+      // Gratuito liberado mesmo sem subconta aprovada
+      prisma.event.findUnique = jest.fn().mockResolvedValueOnce({
+        ...defaultEvent,
+        tenant: {
+          id: 'ten_1',
+          asaasAccountStatus: 'NOT_CONFIGURED',
+          asaasWalletId: null,
+        },
+      });
+      prisma.batch.findMany = jest
+        .fn()
+        .mockResolvedValueOnce([{ ...defaultBatch, price: 0 }]);
+      prisma.registration.create = jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'reg_free_ok' });
+
+      const freeRes = await service.create('usr_1', validDto);
+      expect(freeRes).toEqual({ id: 'reg_free_ok' });
+    });
   });
 
   describe('findOne', () => {
@@ -527,6 +574,11 @@ describe('RegistrationsService', () => {
     const baseEvent = {
       id: 'evt_cache',
       tenantId: 'ten_1',
+      tenant: {
+        id: 'ten_1',
+        asaasAccountStatus: 'APPROVED',
+        asaasWalletId: '48548710-9baa-4ec1-a11f-9010193527c6',
+      },
       status: 'PUBLISHED',
       date: new Date(Date.now() + 86400000 * 30),
       registrationOpensAt: new Date(Date.now() - 86400000 * 2),

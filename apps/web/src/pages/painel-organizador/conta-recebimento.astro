@@ -1,0 +1,86 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import ReceivingAccountManager from '../../components/react/ReceivingAccountManager';
+import { prisma } from '../../lib/server/prisma';
+import { getOrSyncAuthenticatedUser } from '../../lib/server/auth-guard';
+
+const user = await getOrSyncAuthenticatedUser(Astro.locals);
+
+if (!user) {
+  return Astro.redirect('/');
+}
+
+if (user.role === 'ADMIN') {
+  return Astro.redirect('/admin/dashboard');
+}
+
+if (user.role !== 'ORGANIZER' || !user.tenantId) {
+  return Astro.redirect('/painel-organizador');
+}
+
+Astro.response.headers.set('Cache-Control', 'private, no-store, must-revalidate');
+
+const [tenant, dbUser] = await Promise.all([
+  prisma.tenant.findUnique({ where: { id: user.tenantId } }),
+  prisma.user.findUnique({ where: { id: user.id } }),
+]);
+
+if (!tenant || tenant.deletedAt) {
+  return Astro.redirect('/painel-organizador');
+}
+
+const userMeta = (dbUser?.metadata as Record<string, any> | null) || {};
+const defaultCpfCnpj =
+  typeof userMeta.cpfCnpj === 'string' ? userMeta.cpfCnpj : '';
+
+const serializedTenant = {
+  id: tenant.id,
+  name: tenant.name,
+  commissionRate: Number(tenant.commissionRate),
+  asaasAccountId: tenant.asaasAccountId,
+  asaasWalletId: tenant.asaasWalletId,
+  asaasAccountMode: tenant.asaasAccountMode,
+  asaasAccountStatus: tenant.asaasAccountStatus,
+  asaasCommercialInfoStatus: tenant.asaasCommercialInfoStatus,
+  asaasDocumentationStatus: tenant.asaasDocumentationStatus,
+  asaasBankAccountStatus: tenant.asaasBankAccountStatus,
+  asaasCommercialInfoExpiring: tenant.asaasCommercialInfoExpiring,
+  asaasCommercialInfoExpired: tenant.asaasCommercialInfoExpired,
+  asaasCpfCnpj: tenant.asaasCpfCnpj,
+  asaasEmail: tenant.asaasEmail,
+  asaasAccountNumber: (tenant.asaasAccountNumber as any) || null,
+  asaasActivationResentAt: tenant.asaasActivationResentAt
+    ? tenant.asaasActivationResentAt.toISOString()
+    : null,
+};
+---
+
+<BaseLayout title="Conta de Recebimento — Painel Organizador">
+  <section class="bg-surface border-b border-ink-muted/20 py-10 px-6">
+    <div class="max-w-5xl mx-auto flex flex-col items-start font-mono text-xs tracking-widest text-ink-muted gap-2">
+      <a
+        href="/painel-organizador"
+        class="hover:text-accent transition-colors uppercase flex items-center gap-1.5 mb-2"
+      >
+        &larr; Voltar para o Dashboard do Organizador
+      </a>
+      <div class="flex items-center gap-3">
+        <span class="text-accent font-bold">FINANCEIRO // SPLIT AUTOMÁTICO</span>
+        <span class="text-ink-muted/40">|</span>
+        <span class="text-ink font-semibold">CONTA DE RECEBIMENTO ASAAS</span>
+      </div>
+      <h1 class="font-heading text-3xl font-extrabold uppercase text-ink tracking-wider mt-1">
+        Conta de Recebimento
+      </h1>
+    </div>
+  </section>
+
+  <section class="max-w-5xl mx-auto px-6 py-10 flex-grow w-full">
+    <ReceivingAccountManager
+      client:load
+      tenant={serializedTenant}
+      defaultEmail={user.email}
+      defaultCpfCnpj={defaultCpfCnpj}
+    />
+  </section>
+</BaseLayout>

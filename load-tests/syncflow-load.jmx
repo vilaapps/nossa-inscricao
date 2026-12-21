@@ -68,6 +68,21 @@
             <stringProp name="Argument.value">${__P(webhook_token,)}</stringProp>
             <stringProp name="Argument.metadata">=</stringProp>
           </elementProp>
+          <elementProp name="payment_mode" elementType="Argument">
+            <stringProp name="Argument.name">payment_mode</stringProp>
+            <stringProp name="Argument.value">${__P(payment_mode,webhook)}</stringProp>
+            <stringProp name="Argument.metadata">=</stringProp>
+          </elementProp>
+          <elementProp name="asaas_api_key" elementType="Argument">
+            <stringProp name="Argument.name">asaas_api_key</stringProp>
+            <stringProp name="Argument.value">${__P(asaas_api_key,)}</stringProp>
+            <stringProp name="Argument.metadata">=</stringProp>
+          </elementProp>
+          <elementProp name="payment_date" elementType="Argument">
+            <stringProp name="Argument.name">payment_date</stringProp>
+            <stringProp name="Argument.value">${__P(payment_date,2026-12-20)}</stringProp>
+            <stringProp name="Argument.metadata">=</stringProp>
+          </elementProp>
           <elementProp name="poll_ms" elementType="Argument">
             <stringProp name="Argument.name">poll_ms</stringProp>
             <stringProp name="Argument.value">${__P(poll_ms,2000)}</stringProp>
@@ -361,61 +376,129 @@
               <hashTree/>
             </hashTree>
 
-            <!-- 04. Webhook Asaas PAYMENT_RECEIVED + Polling Confirmacao + Comprovante PDF -->
+            <!-- 04. Confirmacao de pagamento: modo webhook direto OU Asaas Sandbox real -->
             <IfController guiclass="IfControllerPanel" testclass="IfController" testname="Se GatewayPaymentId Obtido" enabled="true">
               <stringProp name="IfController.condition">${__jexl3(vars.get('gatewayPaymentId') != 'NOT_FOUND')}</stringProp>
               <boolProp name="IfController.evaluateAll">false</boolProp>
               <boolProp name="IfController.useExpression">true</boolProp>
             </IfController>
             <hashTree>
-              <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="PIX_04_POST_Webhook_Pagamento" enabled="true">
-                <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
-                <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
-                  <collectionProp name="Arguments.arguments">
-                    <elementProp name="" elementType="HTTPArgument">
-                      <boolProp name="HTTPArgument.always_encode">false</boolProp>
-                      <stringProp name="Argument.value">{
+              <!-- 04a. Modo webhook direto (simulado) -->
+              <IfController guiclass="IfControllerPanel" testclass="IfController" testname="Modo Webhook Direto" enabled="true">
+                <stringProp name="IfController.condition">${__jexl3(vars.get('payment_mode') != 'asaas_sandbox')}</stringProp>
+                <boolProp name="IfController.evaluateAll">false</boolProp>
+                <boolProp name="IfController.useExpression">true</boolProp>
+              </IfController>
+              <hashTree>
+                <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="PIX_04_POST_Webhook_Pagamento" enabled="true">
+                  <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
+                  <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                    <collectionProp name="Arguments.arguments">
+                      <elementProp name="" elementType="HTTPArgument">
+                        <boolProp name="HTTPArgument.always_encode">false</boolProp>
+                        <stringProp name="Argument.value">{
   "event": "PAYMENT_RECEIVED",
   "payment": {
     "id": "${gatewayPaymentId}"
   }
 }</stringProp>
-                      <stringProp name="Argument.metadata">=</stringProp>
-                    </elementProp>
-                  </collectionProp>
-                </elementProp>
-                <stringProp name="HTTPSampler.path">/api/webhooks/asaas</stringProp>
-                <stringProp name="HTTPSampler.method">POST</stringProp>
-                <boolProp name="HTTPSampler.follow_redirects">true</boolProp>
-                <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
-              </HTTPSamplerProxy>
+                        <stringProp name="Argument.metadata">=</stringProp>
+                      </elementProp>
+                    </collectionProp>
+                  </elementProp>
+                  <stringProp name="HTTPSampler.path">/api/webhooks/asaas</stringProp>
+                  <stringProp name="HTTPSampler.method">POST</stringProp>
+                  <boolProp name="HTTPSampler.follow_redirects">true</boolProp>
+                  <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+                </HTTPSamplerProxy>
+                <hashTree>
+                  <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="Think Time Pagamento (ms)" enabled="true">
+                    <stringProp name="ConstantTimer.delay">${think_time_ms}</stringProp>
+                  </ConstantTimer>
+                  <hashTree/>
+                  <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers Webhook Asaas" enabled="true">
+                    <collectionProp name="HeaderManager.headers">
+                      <elementProp name="" elementType="Header">
+                        <stringProp name="Header.name">asaas-access-token</stringProp>
+                        <stringProp name="Header.value">${webhook_token}</stringProp>
+                      </elementProp>
+                      <elementProp name="" elementType="Header">
+                        <stringProp name="Header.name">Content-Type</stringProp>
+                        <stringProp name="Header.value">application/json</stringProp>
+                      </elementProp>
+                    </collectionProp>
+                  </HeaderManager>
+                  <hashTree/>
+                  <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Assert 200 OK" enabled="true">
+                    <collectionProp name="Asserion.test_strings">
+                      <stringProp name="49586">200</stringProp>
+                    </collectionProp>
+                    <stringProp name="Assertion.test_field">Assertion.response_code</stringProp>
+                    <boolProp name="Assertion.assume_success">false</boolProp>
+                    <intProp name="Assertion.test_type">8</intProp>
+                  </ResponseAssertion>
+                  <hashTree/>
+                </hashTree>
+              </hashTree>
+
+              <!-- 04b. Modo Asaas Sandbox real (Asaas dispara o webhook real para a API) -->
+              <IfController guiclass="IfControllerPanel" testclass="IfController" testname="Modo Asaas Sandbox Real" enabled="true">
+                <stringProp name="IfController.condition">${__jexl3(vars.get('payment_mode') == 'asaas_sandbox')}</stringProp>
+                <boolProp name="IfController.evaluateAll">false</boolProp>
+                <boolProp name="IfController.useExpression">true</boolProp>
+              </IfController>
               <hashTree>
-                <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="Think Time Pagamento (ms)" enabled="true">
-                  <stringProp name="ConstantTimer.delay">${think_time_ms}</stringProp>
-                </ConstantTimer>
-                <hashTree/>
-                <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers Webhook Asaas" enabled="true">
-                  <collectionProp name="HeaderManager.headers">
-                    <elementProp name="" elementType="Header">
-                      <stringProp name="Header.name">asaas-access-token</stringProp>
-                      <stringProp name="Header.value">${webhook_token}</stringProp>
-                    </elementProp>
-                    <elementProp name="" elementType="Header">
-                      <stringProp name="Header.name">Content-Type</stringProp>
-                      <stringProp name="Header.value">application/json</stringProp>
-                    </elementProp>
-                  </collectionProp>
-                </HeaderManager>
-                <hashTree/>
-                <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Assert 200 OK" enabled="true">
-                  <collectionProp name="Asserion.test_strings">
-                    <stringProp name="49586">200</stringProp>
-                  </collectionProp>
-                  <stringProp name="Assertion.test_field">Assertion.response_code</stringProp>
-                  <boolProp name="Assertion.assume_success">false</boolProp>
-                  <intProp name="Assertion.test_type">8</intProp>
-                </ResponseAssertion>
-                <hashTree/>
+                <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="PIX_04_POST_Asaas_ReceiveInCash" enabled="true">
+                  <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
+                  <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                    <collectionProp name="Arguments.arguments">
+                      <elementProp name="" elementType="HTTPArgument">
+                        <boolProp name="HTTPArgument.always_encode">false</boolProp>
+                        <stringProp name="Argument.value">{
+  "paymentDate": "${payment_date}",
+  "value": 10,
+  "notifyCustomer": false
+}</stringProp>
+                        <stringProp name="Argument.metadata">=</stringProp>
+                      </elementProp>
+                    </collectionProp>
+                  </elementProp>
+                  <stringProp name="HTTPSampler.domain">api-sandbox.asaas.com</stringProp>
+                  <stringProp name="HTTPSampler.port"></stringProp>
+                  <stringProp name="HTTPSampler.protocol">https</stringProp>
+                  <stringProp name="HTTPSampler.path">/v3/payments/${gatewayPaymentId}/receiveInCash</stringProp>
+                  <stringProp name="HTTPSampler.method">POST</stringProp>
+                  <boolProp name="HTTPSampler.follow_redirects">true</boolProp>
+                  <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+                </HTTPSamplerProxy>
+                <hashTree>
+                  <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="Think Time Pagamento (ms)" enabled="true">
+                    <stringProp name="ConstantTimer.delay">${think_time_ms}</stringProp>
+                  </ConstantTimer>
+                  <hashTree/>
+                  <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers Asaas Sandbox API" enabled="true">
+                    <collectionProp name="HeaderManager.headers">
+                      <elementProp name="" elementType="Header">
+                        <stringProp name="Header.name">access_token</stringProp>
+                        <stringProp name="Header.value">${asaas_api_key}</stringProp>
+                      </elementProp>
+                      <elementProp name="" elementType="Header">
+                        <stringProp name="Header.name">Content-Type</stringProp>
+                        <stringProp name="Header.value">application/json</stringProp>
+                      </elementProp>
+                    </collectionProp>
+                  </HeaderManager>
+                  <hashTree/>
+                  <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Assert 200 Asaas Confirmed" enabled="true">
+                    <collectionProp name="Asserion.test_strings">
+                      <stringProp name="49586">200</stringProp>
+                    </collectionProp>
+                    <stringProp name="Assertion.test_field">Assertion.response_code</stringProp>
+                    <boolProp name="Assertion.assume_success">false</boolProp>
+                    <intProp name="Assertion.test_type">8</intProp>
+                  </ResponseAssertion>
+                  <hashTree/>
+                </hashTree>
               </hashTree>
 
               <!-- 05. Polling ate CONFIRMED -->

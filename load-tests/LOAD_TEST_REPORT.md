@@ -173,13 +173,64 @@ Em **250 e 500 VUs**, a latência escalou **exatamente** de forma linear com a q
 ### 🟡 Oportunidade de código — Single-Flight no cache frio (Spike puro)
 - No `race-200-v2` (200 requisições no mesmo milissegundo com cache frio), todas dispararam cache miss juntas. Compartilhar a `Promise` em voo por chave (`inFlight` map) elimina o pico inicial no segundo 0 de abertura de vendas.
 
-### 🟠 Limite físico comprovado do Supabase Free Nano em 500 VUs
-- No **Supabase Free** (limite 15 conexões + CPU Nano compartilhada em `us-west-2`), o sistema otimizado agora:
-  - **Passa 100 VUs PIX com 0,0% de erro** (1.586/1.586 OK em 1m08s).
-  - **Passa 250 VUs PIX com 0,0% de erro no POST** (250/250 criados; só os 37 webhooks afetados por `ERR-10`).
-  - **Atinge o teto físico do banco Free em 500 VUs** (~32–36% de `pool_timeout=20s` no POST, agora falhando limpo sem criar inscrições fantasmas nem cobranças órfãs).
-- Para **produção com 500+ simultâneos com 0% erro e p95 < 2s**, basta:
-  1. Corrigir `ERR-10` (1 linha em `webhook.processor.ts`).
-  2. Migrar o banco para **Supabase Pro (Small/Medium, pool 60–120+ conexões)** na mesma região da API (com `connection_limit=25` na API e `15` no Worker).
-  3. Ativar Clerk Production e Resend pago.
+## 6. Validação Final v3 — Webhook REAL do Asaas Sandbox + `ERR-10` + Single-Flight
+
+> **Mudanças validadas na v3 (PR #15 / `981612c` + Webhook real no Asaas Sandbox):**
+> - `"Webhook de DEV"` no Asaas Sandbox atualizado com `authToken` sincronizado com o Railway, `sendType: NON_SEQUENTIALLY` e apenas os 4 eventos (`PAYMENT_RECEIVED`, `PAYMENT_CONFIRMED`, `PAYMENT_OVERDUE`, `PAYMENT_REFUNDED`).
+> - Novo modo `-Jpayment_mode=asaas_sandbox` no [syncflow-load.jmx](syncflow-load.jmx): o JMeter confirma a cobrança via `POST https://api-sandbox.asaas.com/v3/payments/{id}/receiveInCash` e **o próprio servidor do Asaas** dispara o webhook `PAYMENT_RECEIVED` real para a API no Railway.
+> - `ERR-10` corrigido (`maxWait: 15s` + `timeout: 15s` no `webhook.processor.ts` + `WEBHOOK_WORKER_CONCURRENCY=5`) e *single-flight* no cache frio da API.
+
+| Cenário (v3) | VUs | Modo Pagamento | Erro Global | Confirmados / PDFs | p50 POST | p50 Jornada | Jobs `failed` (todas as 4 filas) | Relatório v3 |
+|---|---:|---|---:|---:|---:|---:|---:|---|
+| **Smoke Asaas Real** | 5 | **Asaas Webhook Real** | **0,0%** *(44/44 OK)* | **5/5 (100%)** | 1,09s | 13,5s *(Asaas WH: 4,9s)* | **0** | [smoke-asaas-5-v2](reports/smoke-asaas-5-v2-html/index.html) |
+| **Corrida 200→50 (v3)** | 200 | Barreira 5s *(single-flight)* | 10,0% *(pool 7 conns)* | **50/50** *(0 overselling, 130 REJECTED)* | **4,10s** *(v2: 11,3s → **2,8× faster**)* | — | **0** (`registration`) | [race-200-v3](reports/race-200-v3-html/index.html) |
+| **PIX 100 Asaas Real** | 100 | **Asaas Webhook Real** | **0,0%** *(1.386/1.386 OK)* | **100/100 (100%)** | 3,11s | **43,0s** *(p95 49,7s; 1m09s total)* | **0** *(100 reg + 100 wh)* | [pix-100-asaas](reports/pix-100-asaas-html/index.html) |
+| **PIX 250 Asaas Real** | 250 | **Asaas Webhook Real** | **0,7%** *(3.001/3.021 OK)* | **237/237 pagos (100% PDF OK)** | 12,1s | **96,7s** *(p95 113s; v2 era 269s)* | **0** *(241 reg + 237 wh; v2 tinha 37 failed!)* | [pix-250-asaas](reports/pix-250-asaas-html/index.html) |
+
+---
+
+## 7. Comparativo Final de Infra: Upstash Redis (externo) × Redis Interno no Railway
+
+> **Mudança validada (PR #16 / `d42b3fe` + Redis interno no Railway):**
+> - Migração do Upstash Redis (externo via TLS público) para **Redis interno no Railway** (`redis.railway.internal`, rede privada IPv6 com `family: 0` no `ioredis`).
+> - Retenção controlada no BullMQ (`removeOnComplete: { count: 1000, age: 3600 }`, `removeOnFail: { count: 200, age: 604800 }`) em `registrations.module.ts`, `webhooks.module.ts` e `packages/workers`.
+> - Persistência híbrida validada no Redis 8.2 do Railway: `noeviction` + RDB (`--save 60 1`) + AOF (`--appendonly yes --appendfsync everysec`), com pico de `0,0097 vCPU`, `3,0 MB` de dados (`336` chaves), `0` slow logs e `0 B/s` de tráfego público sob carga.
+> - Banco Upstash deletado (`ENOTFOUND` confirmado); ambiente 100% no Redis interno do Railway.
+> - Mesmos parâmetros e fluxo com **webhook real do Asaas Sandbox** (`-Jpayment_mode=asaas_sandbox`, `100 VUs`, `ramp=30s`).
+
+### 7.1 Smoke Test (5 VUs · Asaas Webhook Real)
+
+| Métrica | Upstash Redis ([smoke-asaas-5-v2](reports/smoke-asaas-5-v2-html/index.html)) | Redis Interno Railway ([smoke-railway-redis-5](reports/smoke-railway-redis-5-html/index.html)) | Diferença |
+|---|---:|---:|---|
+| Erros / Confirmados | 0,0% (44/44 OK · 5/5) | **0,0% (43/43 OK · 5/5)** | 100% OK |
+| `POST /registrations` min / p50 / p95 | 1,03s / 1,09s / 1,84s | **0,53s / 0,74s / 1,19s** | **-49% min · -33% p50 · -35% p95** |
+| Latência Global p95 | 1,33s | **0,92s** | **-31%** |
+| Jornada Completa p50 (até PDF) | 13,5s | **13,2s** | -0,3s |
+
+### 7.2 Carga PIX 100 VUs (ramp 30s · Asaas Webhook Real)
+
+| Métrica | Upstash Redis ([pix-100-asaas](reports/pix-100-asaas-html/index.html)) | Redis Interno Railway ([pix-100-railway-redis](reports/pix-100-railway-redis-html/index.html)) | Diferença |
+|---|---:|---:|---|
+| Erro Global / Confirmados / PDFs | 0,0% (1.386/1.386) · 100/100 | **0,0% (1.369/1.369) · 100/100** | **100% OK (0 erros)** |
+| Duração total / Vazão | 1m09s · 20,2 req/s | **1m02s · 22,1 req/s** | **-7s · +9,3% vazão** |
+| **`POST /registrations` p50 / p95** | 3,11s / 7,86s *(avg 3,74s)* | **2,22s / 5,77s** *(avg 2,61s)* | **-29% p50 · -27% p95 · -30% avg** |
+| `GET Poll QRCode` p50 / p95 | 1,58s / 6,00s | **1,14s / 3,47s** | **-28% p50 · -42% p95** |
+| `GET Poll Confirmação` p50 / p95 | 1,28s / 5,31s | **1,09s / 3,33s** | **-15% p50 · -37% p95** |
+| **`GET Comprovante PDF` p95 / max** | 5,91s / 6,12s | **2,85s / 3,38s** | **-52% p95 · -45% max** |
+| **Latência Global Avg / p50 / p95** | 1,79s / 1,35s / 5,93s | **1,45s / 1,16s / 3,49s** | **-19% avg · -14% p50 · -41% p95** |
+| Espera QRCode p50 / p95 | 18,2s / 20,9s | **15,6s / 19,5s** | **-2,5s p50** |
+| Espera Confirmação Asaas p50 / p95 | 16,0s / 25,2s | **14,8s / 24,0s** | **-1,3s p50** |
+| **Jornada Completa p50 / p95** | 43,0s / 49,7s | **38,0s / 44,8s** | **-5,0s p50 (-12%) · -4,8s p95 (-10%)** |
+| Custo estimado do Redis | ~\$10/mês (Fixed) ou \$25–\$70 (PAYG) | **~\$1–\$3/mês** *(uso real no Railway)* | **~70%–95% mais barato** |
+
+> **Por que o ganho foi tão expressivo?** Cada `POST /registrations` executa múltiplas idas e voltas ao Redis (`Idempotency-Key` `SET NX` + `BullMQ queue.add()` + persistência do payload), e os 4 workers BullMQ fazem polling contínuo. Sair do TLS externo (Upstash) para a rede privada `redis.railway.internal` (< 1 ms) cortou ~500 ms já na menor requisição do `POST` (`1,03s → 0,53s`), derrubou a cauda global (`p95`) em **41%** (`5,93s → 3,49s`) e reduziu a jornada ponta a ponta em **5 segundos**.
+
+---
+
+### Veredito Final após v1 → v2 → v3 → Redis Railway
+- **Todos os gargalos e bugs de código foram eliminados** (`0 jobs failed` em todas as 4 filas BullMQ até 250 VUs com webhooks reais do Asaas, `0 overselling`, `0 timeouts de 60s`, `0 inscrições fantasma`).
+- **Integração real SyncFlow ↔ Asaas Sandbox + Redis interno no Railway validada sob carga:** `100/100` inscrições PIX reais confirmadas até PDF em `1m02s` com **0,0% de erro** (`1.369/1.369 OK`), latência global `p95` de `3,49s` (**-41%** vs Upstash) e custo mensal do Redis reduzido para `~$1–$3/mês`.
+- **Para produção com 500+ simultâneos (e folga para 1.000):** o único fator restante é o **tier do banco de dados** (migrar de Supabase Free Nano [15 conns] → **Supabase Pro Small/Medium [60–120+ conns]** na mesma região do Railway + Clerk Production + Resend pago).
+
+
 

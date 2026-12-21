@@ -245,6 +245,53 @@ describe('Email Processor', () => {
       expect(html).toContain('&lt;a href=&quot;https://evil.com&quot;&gt;');
       expect(html).not.toContain('<script>');
     });
+    it('should build HTML templates for subaccount and admin split alerts with fallbacks', () => {
+      const approved = buildHtmlTemplate('SUBACCOUNT_APPROVED', 'Aprovada', {
+        userName: 'Org <script>',
+        organizationName: 'Corrida BR',
+      });
+      expect(approved).toContain('Conta de Recebimento Aprovada!');
+      expect(approved).toContain('Corrida BR');
+      expect(approved).not.toContain('<script>');
+      expect(buildHtmlTemplate('SUBACCOUNT_APPROVED', 'Ok', {})).toContain(
+        'Organizador',
+      );
+
+      const rejected = buildHtmlTemplate('SUBACCOUNT_REJECTED', 'Reprovada', {
+        userName: 'Org',
+        organizationName: 'Corrida BR',
+      });
+      expect(rejected).toContain('Pendência na Conta de Recebimento');
+      expect(buildHtmlTemplate('SUBACCOUNT_REJECTED', 'Rej', {})).toContain(
+        'sua organização',
+      );
+
+      const expiring = buildHtmlTemplate(
+        'SUBACCOUNT_COMMERCIAL_INFO_EXPIRING',
+        'Expirando',
+        {
+          userName: 'Org',
+          organizationName: 'Corrida BR',
+          statusLabel: 'EXPIRADA',
+        },
+      );
+      expect(expiring).toContain('EXPIRADA');
+      expect(
+        buildHtmlTemplate('SUBACCOUNT_COMMERCIAL_INFO_EXPIRING', 'Exp', {}),
+      ).toContain('PRÓXIMA DO VENCIMENTO');
+
+      const splitAlert = buildHtmlTemplate('ADMIN_SPLIT_ALERT', 'Divergência', {
+        eventType: 'PAYMENT_SPLIT_DIVERGENCE_BLOCK',
+        gatewayPaymentId: 'pay_999',
+        eventName: 'Maratona 42K',
+        reason: 'VALUE_DIVERGENCE_BLOCK',
+      });
+      expect(splitAlert).toContain('PAYMENT_SPLIT_DIVERGENCE_BLOCK');
+      expect(splitAlert).toContain('pay_999');
+      expect(buildHtmlTemplate('ADMIN_SPLIT_ALERT', 'Alert', {})).toContain(
+        'PAYMENT_SPLIT_ALERT',
+      );
+    });
   });
 
   // Em teste de carga (DEV) o envio é pulado para não estourar a cota do Resend

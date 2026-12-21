@@ -7,60 +7,86 @@ export interface CouponInput {
 export interface CalcOrderParams {
   basePrice: number;
   coupon?: CouponInput | null;
-  feeRate?: number | null;
+  /** Taxa administrativa cobrada do participante no checkout (Event.adminFeeRate) */
+  participantFeeRate?: number | null;
+  /** Taxa administrativa da organização retida no Split (Tenant.commissionRate) */
+  tenantCommissionRate?: number | null;
 }
 
 export interface OrderCalculation {
   basePrice: number;
   discount: number;
   subtotal: number;
+  participantFeeRate: number;
+  participantFee: number;
+  /** Alias semântico mantido para compatibilidade com UI de checkout */
   adminFee: number;
-  total: number;
+  /** Alias semântico mantido para compatibilidade com UI de checkout */
   feeRate: number;
+  total: number;
+  tenantCommissionRate: number;
+  tenantCommissionAmount: number;
+  organizerGrossShare: number;
+  platformGrossShare: number;
+  /** Percentual sobre o netValue (até 4 casas decimais) destinado ao organizador no Split Asaas */
+  organizerSplitPercent: number;
   isFree: boolean;
 }
 
-/**
- * Retorna a taxa percentual efetiva a ser aplicada no pedido.
- * O override de adminFeeRate do evento tem precedência absoluta, inclusive se for 0.
- * Nunca utiliza o operador `||` para não ignorar o valor 0.
- */
-export function effectiveFeeRate(
-  event?: { adminFeeRate?: number | string | unknown } | null,
-  tenant?: { commissionRate?: number | string | unknown } | null,
-): number {
-  if (event?.adminFeeRate !== null && event?.adminFeeRate !== undefined) {
-    const parsed = Number(event.adminFeeRate);
-    if (!Number.isNaN(parsed)) {
-      return parsed;
-    }
+function parsePercentage(raw: unknown): number {
+  if (raw === null || raw === undefined) {
+    return 0;
   }
-
-  if (tenant?.commissionRate !== null && tenant?.commissionRate !== undefined) {
-    const parsed = Number(tenant.commissionRate);
-    if (!Number.isNaN(parsed)) {
-      return parsed;
-    }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return 0;
   }
-
-  return 0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return 0;
+  }
+  return Math.min(100, parsed);
 }
 
 /**
- * Arredonda um número para 2 casas decimais sem erro de precisão binária.
+ * Resolve a taxa administrativa opcional cobrada diretamente do participante final (Event.adminFeeRate).
+ * Independente da taxa do Tenant: quando ausente ou nula, retorna 0%.
  */
+export function resolveParticipantFeeRate(
+  event?: { adminFeeRate?: number | string | unknown } | null,
+): number {
+  return parsePercentage(event?.adminFeeRate);
+}
+
+/**
+ * Resolve a taxa administrativa da Organização retida no Split Asaas (Tenant.commissionRate).
+ * Independente da taxa do participante: incide sobre o valor líquido do lote pós-cupom.
+ */
+export function resolveTenantCommissionRate(
+  tenant?: { commissionRate?: number | string | unknown } | null,
+): number {
+  return parsePercentage(tenant?.commissionRate);
+}
+
 function roundToTwo(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+function roundToFour(value: number): number {
+  return Math.round((value + Number.EPSILON) * 10000) / 10000;
+}
+
 /**
- * Calcula os valores financeiros do pedido.
- * Se subtotal === 0 (evento grátis ou cupom 100%), a taxa administrativa é zerada e isFree é verdadeiro.
+ * Calcula todos os valores financeiros do pedido com duas taxas independentes:
+ * 1) participantFeeRate (Event.adminFeeRate): acrescida ao total pago pelo participante.
+ * 2) tenantCommissionRate (Tenant.commissionRate): retida do repasse do organizador sobre o subtotal.
+ *
+ * O Split Asaas utiliza `percentualValue` (até 4 casas decimais) sobre o `netValue`,
+ * rateando proporcionalmente a tarifa do gateway entre plataforma e organizador.
  */
 export function calcOrder(params: CalcOrderParams): OrderCalculation {
   const basePrice = Math.max(0, roundToTwo(params.basePrice));
-  const rawFeeRate = params.feeRate ?? 0;
-  const normalizedFeeRate = rawFeeRate > 0 ? rawFeeRate : 0;
+  const participantFeeRate = parsePercentage(params.participantFeeRate);
+  const tenantCommissionRate = parsePercentage(params.tenantCommissionRate);
 
   let discount = 0;
   if (params.coupon && basePrice > 0) {
@@ -77,22 +103,47 @@ export function calcOrder(params: CalcOrderParams): OrderCalculation {
   }
 
   const subtotal = roundToTwo(basePrice - discount);
-
-  let adminFee = 0;
-  if (subtotal > 0 && normalizedFeeRate > 0) {
-    adminFee = roundToTwo((subtotal * normalizedFeeRate) / 100);
-  }
-
-  const total = roundToTwo(subtotal + adminFee);
+  const participantFee =
+    subtotal > 0 && participantFeeRate > 0
+      ? roundToTwo((subtotal * participantFeeRate) / 100)
+      : 0;
+  const total = roundToTwo(subtotal + participantFee);
   const isFree = total === 0;
+
+  const tenantCommissionAmount =
+    subtotal > 0 && tenantCommissionRate > 0
+      ? roundToTwo((subtotal * tenantCommissionRate) / 100)
+      : 0;
+  const organizerGrossShare = isFree
+    ? 0
+    : roundToTwo(Math.max(0, subtotal - tenantCommissionAmount));
+  const platformGrossShare = isFree
+    ? 0
+    : roundToTwo(participantFee + tenantCommissionAmount);
+
+  const rawSplitPercent =
+    !isFree && organizerGrossShare > 0
+      ? (organizerGrossShare / total) * 100
+      : 0;
+  const organizerSplitPercent = Math.max(
+    0,
+    Math.min(100, roundToFour(rawSplitPercent)),
+  );
 
   return {
     basePrice,
     discount,
     subtotal,
-    adminFee,
+    participantFeeRate,
+    participantFee,
+    adminFee: participantFee,
+    feeRate: participantFeeRate,
     total,
-    feeRate: normalizedFeeRate,
+    tenantCommissionRate,
+    tenantCommissionAmount,
+    organizerGrossShare,
+    platformGrossShare,
+    organizerSplitPercent,
     isFree,
   };
 }

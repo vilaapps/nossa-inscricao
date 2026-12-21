@@ -1,299 +1,231 @@
 import { describe, it, expect } from 'vitest';
-import { calcOrder, effectiveFeeRate } from './pricing';
+import {
+  calcOrder,
+  resolveParticipantFeeRate,
+  resolveTenantCommissionRate,
+} from './pricing';
 
-describe('effectiveFeeRate', () => {
-  // Deve priorizar a taxa de 0% do evento sobre a taxa do tenant (regressão do bug || 10)
-  it('should return 0 when event fee rate is explicitly 0 and tenant is 10', () => {
-    // Arrange
-    const event = { adminFeeRate: 0 };
-    const tenant = { commissionRate: 10 };
-
-    // Act
-    const result = effectiveFeeRate(event, tenant);
-
-    // Assert
-    expect(result).toBe(0);
+describe('resolveParticipantFeeRate', () => {
+  it('returns 0 when event or adminFeeRate is null, undefined, blank, negative or invalid', () => {
+    expect(resolveParticipantFeeRate(null)).toBe(0);
+    expect(resolveParticipantFeeRate(undefined)).toBe(0);
+    expect(resolveParticipantFeeRate({ adminFeeRate: null })).toBe(0);
+    expect(resolveParticipantFeeRate({ adminFeeRate: '   ' })).toBe(0);
+    expect(resolveParticipantFeeRate({ adminFeeRate: -5 })).toBe(0);
+    expect(resolveParticipantFeeRate({ adminFeeRate: 'invalid' })).toBe(0);
+    expect(resolveParticipantFeeRate({ adminFeeRate: 0 })).toBe(0);
   });
 
-  // Deve priorizar o override do evento quando especificado um valor positivo
-  it('should return event adminFeeRate when specified as a positive number', () => {
-    // Arrange
-    const event = { adminFeeRate: 5 };
-    const tenant = { commissionRate: 10 };
-
-    // Act
-    const result = effectiveFeeRate(event, tenant);
-
-    // Assert
-    expect(result).toBe(5);
-  });
-
-  // Deve utilizar a taxa do tenant quando o evento tiver override nulo
-  it('should fallback to tenant commissionRate when event override is null', () => {
-    // Arrange
-    const event = { adminFeeRate: null };
-    const tenant = { commissionRate: 12.5 };
-
-    // Act
-    const result = effectiveFeeRate(event, tenant);
-
-    // Assert
-    expect(result).toBe(12.5);
-  });
-
-  // Deve utilizar a taxa do tenant quando o objeto de evento for indefinido ou nulo
-  it('should fallback to tenant commissionRate when event is undefined or null', () => {
-    // Arrange
-    const tenant = { commissionRate: 8 };
-
-    // Act
-    const result = effectiveFeeRate(null, tenant);
-
-    // Assert
-    expect(result).toBe(8);
-  });
-
-  // Deve retornar 0 quando ambos evento e tenant forem nulos ou indefinidos
-  it('should return 0 when both event and tenant are undefined or null', () => {
-    // Arrange & Act
-    const result = effectiveFeeRate(null, null);
-
-    // Assert
-    expect(result).toBe(0);
-  });
-
-  // Deve ignorar string inválida no adminFeeRate do evento e recorrer ao tenant
-  it('should ignore NaN string in event fee rate and fallback to tenant', () => {
-    // Arrange
-    const event = { adminFeeRate: 'invalid' };
-    const tenant = { commissionRate: 15 };
-
-    // Act
-    const result = effectiveFeeRate(event, tenant);
-
-    // Assert
-    expect(result).toBe(15);
-  });
-
-  // Deve ignorar string inválida na taxa do tenant e retornar 0
-  it('should ignore NaN string in tenant fee rate and return 0', () => {
-    // Arrange
-    const tenant = { commissionRate: 'invalid' };
-
-    // Act
-    const result = effectiveFeeRate(null, tenant);
-
-    // Assert
-    expect(result).toBe(0);
+  it('returns parsed numeric rate clamped to 100', () => {
+    expect(resolveParticipantFeeRate({ adminFeeRate: 5 })).toBe(5);
+    expect(resolveParticipantFeeRate({ adminFeeRate: '7.5' })).toBe(7.5);
+    expect(resolveParticipantFeeRate({ adminFeeRate: 150 })).toBe(100);
   });
 });
 
-describe('calcOrder', () => {
-  // Deve calcular pedido padrão sem cupom e com taxa de 10%
-  it('should calculate standard order with 10% admin fee and no coupon', () => {
-    // Arrange
-    const params = {
+describe('resolveTenantCommissionRate', () => {
+  it('returns 0 when tenant or commissionRate is missing or invalid', () => {
+    expect(resolveTenantCommissionRate(null)).toBe(0);
+    expect(resolveTenantCommissionRate({ commissionRate: null })).toBe(0);
+    expect(resolveTenantCommissionRate({ commissionRate: '' })).toBe(0);
+    expect(resolveTenantCommissionRate({ commissionRate: -2 })).toBe(0);
+    expect(resolveTenantCommissionRate({ commissionRate: 'NaN' })).toBe(0);
+  });
+
+  it('returns parsed commission rate clamped to 100', () => {
+    expect(resolveTenantCommissionRate({ commissionRate: 10 })).toBe(10);
+    expect(resolveTenantCommissionRate({ commissionRate: '12.5' })).toBe(12.5);
+    expect(resolveTenantCommissionRate({ commissionRate: 120 })).toBe(100);
+  });
+});
+
+describe('calcOrder (2 independent fees + Asaas split percentage)', () => {
+  it('calculates tenant commission retained on split with 0% participant fee', () => {
+    const result = calcOrder({
       basePrice: 100,
-      feeRate: 10,
-    };
+      participantFeeRate: 0,
+      tenantCommissionRate: 10,
+    });
 
-    // Act
-    const result = calcOrder(params);
-
-    // Assert
     expect(result).toEqual({
       basePrice: 100,
       discount: 0,
       subtotal: 100,
-      adminFee: 10,
-      total: 110,
-      feeRate: 10,
-      isFree: false,
-    });
-  });
-
-  // Deve zerar a taxa quando feeRate for 0% e igualar total ao subtotal
-  it('should charge no fee and set total equal to subtotal when feeRate is 0%', () => {
-    // Arrange
-    const params = {
-      basePrice: 150,
-      feeRate: 0,
-    };
-
-    // Act
-    const result = calcOrder(params);
-
-    // Assert
-    expect(result).toEqual({
-      basePrice: 150,
-      discount: 0,
-      subtotal: 150,
+      participantFeeRate: 0,
+      participantFee: 0,
       adminFee: 0,
-      total: 150,
       feeRate: 0,
+      total: 100,
+      tenantCommissionRate: 10,
+      tenantCommissionAmount: 10,
+      organizerGrossShare: 90,
+      platformGrossShare: 10,
+      organizerSplitPercent: 90,
       isFree: false,
     });
   });
 
-  // Deve aplicar cupom percentual de 15% corretamente
-  it('should calculate discount with percentage coupon', () => {
-    // Arrange
-    const params = {
+  it('calculates both independent fees simultaneously and rounds split percent to 4 decimals', () => {
+    const result = calcOrder({
+      basePrice: 100,
+      participantFeeRate: 5,
+      tenantCommissionRate: 10,
+    });
+
+    // subtotal=100, participantFee=5, total=105
+    // tenantCommission=10, organizerGross=90, platformGross=15
+    // split = (90 / 105) * 100 = 85.714285... -> 85.7143
+    expect(result).toEqual({
+      basePrice: 100,
+      discount: 0,
+      subtotal: 100,
+      participantFeeRate: 5,
+      participantFee: 5,
+      adminFee: 5,
+      feeRate: 5,
+      total: 105,
+      tenantCommissionRate: 10,
+      tenantCommissionAmount: 10,
+      organizerGrossShare: 90,
+      platformGrossShare: 15,
+      organizerSplitPercent: 85.7143,
+      isFree: false,
+    });
+  });
+
+  it('calculates 100% split when both participant fee and tenant commission are 0%', () => {
+    const result = calcOrder({
+      basePrice: 150,
+      participantFeeRate: 0,
+      tenantCommissionRate: 0,
+    });
+
+    expect(result.total).toBe(150);
+    expect(result.organizerGrossShare).toBe(150);
+    expect(result.platformGrossShare).toBe(0);
+    expect(result.organizerSplitPercent).toBe(100);
+  });
+
+  it('calculates 0% organizer split when tenant commission is 100%', () => {
+    const result = calcOrder({
+      basePrice: 100,
+      participantFeeRate: 5,
+      tenantCommissionRate: 100,
+    });
+
+    expect(result.organizerGrossShare).toBe(0);
+    expect(result.platformGrossShare).toBe(105);
+    expect(result.organizerSplitPercent).toBe(0);
+  });
+
+  it('applies percentage coupon before both fees', () => {
+    const result = calcOrder({
       basePrice: 100,
       coupon: {
-        code: 'PROMO15',
-        discountType: 'PERCENTAGE' as const,
-        discountValue: 15,
+        code: 'PROMO20',
+        discountType: 'PERCENTAGE',
+        discountValue: 20,
       },
-      feeRate: 10,
-    };
+      participantFeeRate: 5,
+      tenantCommissionRate: 10,
+    });
 
-    // Act
-    const result = calcOrder(params);
-
-    // Assert
-    expect(result.discount).toBe(15);
-    expect(result.subtotal).toBe(85);
-    expect(result.adminFee).toBe(8.5);
-    expect(result.total).toBe(93.5);
-    expect(result.isFree).toBe(false);
+    // subtotal=80, participantFee=4, total=84
+    // tenantCommission=8, organizerGross=72, platformGross=12
+    // split = (72 / 84) * 100 = 85.7143
+    expect(result.discount).toBe(20);
+    expect(result.subtotal).toBe(80);
+    expect(result.participantFee).toBe(4);
+    expect(result.total).toBe(84);
+    expect(result.tenantCommissionAmount).toBe(8);
+    expect(result.organizerGrossShare).toBe(72);
+    expect(result.platformGrossShare).toBe(12);
+    expect(result.organizerSplitPercent).toBe(85.7143);
   });
 
-  // Deve aplicar cupom de valor fixo corretamente
-  it('should calculate discount with fixed coupon', () => {
-    // Arrange
-    const params = {
+  it('applies fixed coupon and caps discount at basePrice', () => {
+    const partial = calcOrder({
       basePrice: 100,
       coupon: {
         code: 'VALE20',
-        discountType: 'FIXED' as const,
+        discountType: 'FIXED',
         discountValue: 20,
       },
-      feeRate: 10,
-    };
+      participantFeeRate: 10,
+      tenantCommissionRate: 5,
+    });
 
-    // Act
-    const result = calcOrder(params);
+    expect(partial.discount).toBe(20);
+    expect(partial.subtotal).toBe(80);
+    expect(partial.participantFee).toBe(8);
+    expect(partial.total).toBe(88);
+    expect(partial.tenantCommissionAmount).toBe(4);
+    expect(partial.organizerGrossShare).toBe(76);
 
-    // Assert
-    expect(result.discount).toBe(20);
-    expect(result.subtotal).toBe(80);
-    expect(result.adminFee).toBe(8);
-    expect(result.total).toBe(88);
-    expect(result.isFree).toBe(false);
-  });
-
-  // Deve limitar o desconto ao valor base quando o cupom fixo for maior que o preço
-  it('should cap discount at basePrice when fixed coupon exceeds base price', () => {
-    // Arrange
-    const params = {
+    const capped = calcOrder({
       basePrice: 50,
       coupon: {
         code: 'VALE100',
-        discountType: 'FIXED' as const,
+        discountType: 'FIXED',
         discountValue: 100,
       },
-      feeRate: 10,
-    };
+      participantFeeRate: 10,
+      tenantCommissionRate: 10,
+    });
 
-    // Act
-    const result = calcOrder(params);
-
-    // Assert
-    expect(result.discount).toBe(50);
-    expect(result.subtotal).toBe(0);
-    expect(result.adminFee).toBe(0);
-    expect(result.total).toBe(0);
-    expect(result.isFree).toBe(true);
+    expect(capped.discount).toBe(50);
+    expect(capped.subtotal).toBe(0);
+    expect(capped.total).toBe(0);
+    expect(capped.organizerGrossShare).toBe(0);
+    expect(capped.platformGrossShare).toBe(0);
+    expect(capped.organizerSplitPercent).toBe(0);
+    expect(capped.isFree).toBe(true);
   });
 
-  // Deve tratar cupom de 100% como gratuito, zerando taxa administrativa
-  it('should treat 100% discount coupon as free order with zero fee', () => {
-    // Arrange
-    const params = {
+  it('treats 100% percentage coupon and basePrice=0 as free with zero split', () => {
+    const couponFree = calcOrder({
       basePrice: 120,
       coupon: {
-        code: 'GRATIS100',
-        discountType: 'PERCENTAGE' as const,
+        code: 'FREE100',
+        discountType: 'PERCENTAGE',
         discountValue: 100,
       },
-      feeRate: 10,
-    };
-
-    // Act
-    const result = calcOrder(params);
-
-    // Assert
-    expect(result.discount).toBe(120);
-    expect(result.subtotal).toBe(0);
-    expect(result.adminFee).toBe(0);
-    expect(result.total).toBe(0);
-    expect(result.isFree).toBe(true);
-  });
-
-  // Deve tratar evento gratuito com lote 0 como gratuito com taxa 0 mesmo se feeRate for 10%
-  it('should treat basePrice of 0 as free order with zero fee regardless of feeRate', () => {
-    // Arrange
-    const params = {
-      basePrice: 0,
-      feeRate: 10,
-    };
-
-    // Act
-    const result = calcOrder(params);
-
-    // Assert
-    expect(result).toEqual({
-      basePrice: 0,
-      discount: 0,
-      subtotal: 0,
-      adminFee: 0,
-      total: 0,
-      feeRate: 10,
-      isFree: true,
+      participantFeeRate: 10,
+      tenantCommissionRate: 10,
     });
+
+    expect(couponFree.isFree).toBe(true);
+    expect(couponFree.total).toBe(0);
+    expect(couponFree.organizerSplitPercent).toBe(0);
+
+    const zeroBase = calcOrder({
+      basePrice: 0,
+      participantFeeRate: 10,
+      tenantCommissionRate: 10,
+    });
+
+    expect(zeroBase.isFree).toBe(true);
+    expect(zeroBase.total).toBe(0);
+    expect(zeroBase.organizerSplitPercent).toBe(0);
   });
 
-  // Deve arredondar em 2 casas decimais e evitar erros de precisão de ponto flutuante
-  it('should round calculations to 2 decimal places and avoid float inaccuracies', () => {
-    // Arrange
-    const params = {
+  it('avoids floating point errors on rounding and defaults missing rates to 0', () => {
+    const rounded = calcOrder({
       basePrice: 33.33,
-      feeRate: 7.5,
-    };
+      participantFeeRate: 7.5,
+      tenantCommissionRate: 10,
+    });
+    expect(rounded.participantFee).toBe(2.5);
+    expect(rounded.total).toBe(35.83);
+    expect(rounded.tenantCommissionAmount).toBe(3.33);
+    expect(rounded.organizerGrossShare).toBe(30);
+    expect(rounded.platformGrossShare).toBe(5.83);
+    expect(rounded.organizerSplitPercent).toBe(83.7287);
 
-    // Act
-    const result = calcOrder(params);
-
-    // Assert
-    // 33.33 * 0.075 = 2.49975 -> 2.50
-    // total = 33.33 + 2.50 = 35.83
-    expect(result.adminFee).toBe(2.5);
-    expect(result.total).toBe(35.83);
-  });
-
-  // Deve lidar com feeRate nulo ou negativo assumindo taxa 0
-  it('should default feeRate to 0 if null, undefined, or negative', () => {
-    // Arrange
-    const paramsNegative = {
-      basePrice: 80,
-      feeRate: -5,
-    };
-    const paramsUndefined = {
-      basePrice: 80,
-    };
-
-    // Act
-    const resultNeg = calcOrder(paramsNegative);
-    const resultUndef = calcOrder(paramsUndefined);
-
-    // Assert
-    expect(resultNeg.adminFee).toBe(0);
-    expect(resultNeg.total).toBe(80);
-    expect(resultNeg.feeRate).toBe(0);
-
-    expect(resultUndef.adminFee).toBe(0);
-    expect(resultUndef.total).toBe(80);
-    expect(resultUndef.feeRate).toBe(0);
+    const defaults = calcOrder({ basePrice: 80 });
+    expect(defaults.participantFeeRate).toBe(0);
+    expect(defaults.tenantCommissionRate).toBe(0);
+    expect(defaults.total).toBe(80);
+    expect(defaults.organizerSplitPercent).toBe(100);
   });
 });

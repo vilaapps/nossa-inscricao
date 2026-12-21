@@ -268,6 +268,100 @@ describe('AsaasService', () => {
     expect(response).toEqual(mockPaymentResponse);
   });
 
+  // deve enviar array split no payload de POST /v3/payments quando informado
+  it('should include split array when provided in createPayment', async () => {
+    const service = new AsaasService();
+    const mockPaymentResponse = {
+      id: 'pay_split_1',
+      status: 'PENDING',
+      split: [{ id: 'spl_1', status: 'PENDING' }],
+    };
+
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => mockPaymentResponse,
+    } as Response);
+
+    const split = [
+      {
+        walletId: '48548710-9baa-4ec1-a11f-9010193527c6',
+        percentualValue: 85.7143,
+        externalReference: 'reg_split_1',
+        description: 'Repasse Corrida',
+      },
+    ];
+
+    const res = await service.createPayment({
+      customerId: 'cus_123',
+      billingType: 'PIX',
+      value: 105,
+      dueDate: '2026-12-31',
+      externalReference: 'reg_split_1',
+      split,
+    });
+
+    expect(res).toEqual(mockPaymentResponse);
+    expect(global.fetch).toHaveBeenCalledWith(
+      'https://api-sandbox.asaas.com/v3/payments',
+      expect.objectContaining({
+        body: JSON.stringify({
+          customer: 'cus_123',
+          billingType: 'PIX',
+          value: 105,
+          dueDate: '2026-12-31',
+          externalReference: 'reg_split_1',
+          split,
+        }),
+      }),
+    );
+  });
+
+  // deve consultar cobrança individual e listar splits pagos
+  it('should retrieve payment and list paid splits, throwing on non-ok responses', async () => {
+    const service = new AsaasService();
+
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ id: 'pay_1', netValue: 98.01 }),
+    } as Response);
+    expect(await service.getPayment('pay_1')).toEqual({
+      id: 'pay_1',
+      netValue: 98.01,
+    });
+
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      statusText: 'Not Found',
+      text: async () => 'Missing',
+    } as Response);
+    await expect(service.getPayment('pay_missing')).rejects.toThrow(
+      'Failed to retrieve Asaas payment: Not Found - Missing',
+    );
+
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: [{ id: 'spl_1', status: 'DONE' }] }),
+    } as Response);
+    expect(await service.listPaidSplits('pay_1')).toEqual([
+      { id: 'spl_1', status: 'DONE' },
+    ]);
+
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({}),
+    } as Response);
+    expect(await service.listPaidSplits('pay_empty')).toEqual([]);
+
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      statusText: 'Forbidden',
+      text: async () => 'Denied',
+    } as Response);
+    await expect(service.listPaidSplits('pay_err')).rejects.toThrow(
+      'Failed to list Asaas paid splits: Forbidden - Denied',
+    );
+  });
+
   // deve lancar erro caso a criacao do pagamento falhe no gateway
   it('should throw an error if payment creation fails on gateway', async () => {
     // Arrange

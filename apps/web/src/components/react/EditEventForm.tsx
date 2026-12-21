@@ -592,7 +592,7 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
           {isAdmin && (
             <div className="space-y-2">
               <label htmlFor="adminFeeRate" className="text-xs md:text-sm uppercase block tracking-wider font-semibold text-ink">
-                Taxa Administrativa (%) — Exclusivo Admin
+                Taxa Administrativa do Participante (%) — Exclusivo Admin
               </label>
               <input
                 type="number"
@@ -600,13 +600,13 @@ O participante cede gratuitamente os direitos de uso de sua imagem (fotos e víd
                 min="0"
                 max="100"
                 step="0.1"
-                placeholder="Padrão do tenant (digite 0 para isentar)"
+                placeholder="0 (sem taxa extra ao participante)"
                 value={adminFeeRate}
                 onChange={(e) => setAdminFeeRate(e.target.value)}
                 className="w-full bg-surface border border-ink-muted/30 text-ink text-sm px-4 py-3 outline-none focus:border-accent transition-colors placeholder:text-ink-muted/40"
               />
               <span className="text-[10px] text-ink-muted block">
-                Se preenchido com 0%, nenhuma taxa administrativa será repassada aos participantes.
+                Percentual somado ao valor do lote e pago pelo participante final no checkout. Independente da taxa administrativa do Tenant no Split.
               </span>
             </div>
           )}

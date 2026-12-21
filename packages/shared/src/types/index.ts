@@ -9,6 +9,24 @@ export interface RegistrationJobData {
   complementaryData?: Record<string, unknown>;
 }
 
+export interface PaymentFinancialBreakdown {
+  subtotal: number;
+  participantFeeRate: number;
+  participantFee: number;
+  tenantCommissionRate: number;
+  tenantCommissionAmount: number;
+  organizerGrossShare: number;
+  platformGrossShare: number;
+  organizerSplitPercent: number;
+}
+
+export interface PaymentSplitInstruction {
+  walletId: string;
+  percentualValue: number;
+  externalReference: string;
+  description?: string;
+}
+
 export interface PaymentJobData {
   registrationId: string;
   orderId: string;
@@ -23,6 +41,8 @@ export interface PaymentJobData {
   creditCardToken?: string;
   creditCardBrand?: string | null;
   creditCardLast4?: string | null;
+  financialBreakdown?: PaymentFinancialBreakdown;
+  splitConfig?: PaymentSplitInstruction | null;
 }
 
 export interface WebhookJobData {
@@ -31,6 +51,8 @@ export interface WebhookJobData {
   payload: Record<string, unknown>;
   signature: string;
   receivedAt: string;
+  webhookEventId?: string;
+  externalEventId?: string;
 }
 
 export interface EmailAttachmentData {
