@@ -1,6 +1,10 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { effectiveFeeRate } from '@syncflow/shared';
+import {
+  canTenantPublishPaidEvent,
+  resolveParticipantFeeRate,
+  resolveTenantCommissionRate,
+} from '@syncflow/shared';
 import { prisma } from '../../lib/server/prisma';
 import { getOrSyncAuthenticatedUser } from '../../lib/server/auth-guard';
 
@@ -55,7 +59,8 @@ if (isOrganizer && user.tenantId) {
   });
 
   eventStats = events.map((event) => {
-    const feeRate = effectiveFeeRate(event, tenant) / 100;
+    const participantRate = resolveParticipantFeeRate(event) / 100;
+    const tenantRate = resolveTenantCommissionRate(tenant) / 100;
     let eventRevenue = 0;
     let eventConfirmed = 0;
     let eventPending = 0;
@@ -64,9 +69,19 @@ if (isOrganizer && user.tenantId) {
       totalRegistrationsCount++;
       if (reg.paymentStatus === 'PAID' || reg.status === 'CONFIRMED') {
         const metadataObj = reg.metadata ? (typeof reg.metadata === 'string' ? JSON.parse(reg.metadata) : reg.metadata) : {};
-        const organizerShare = metadataObj.subtotal !== undefined
-          ? Number(metadataObj.subtotal)
-          : (Number(reg.amountPaid) / (1 + feeRate));
+        let organizerShare = 0;
+        if (reg.payment?.splitActualValue !== null && reg.payment?.splitActualValue !== undefined) {
+          organizerShare = Number(reg.payment.splitActualValue);
+        } else if (reg.payment?.organizerGrossAmount !== null && reg.payment?.organizerGrossAmount !== undefined) {
+          organizerShare = Number(reg.payment.organizerGrossAmount);
+        } else if (metadataObj.organizerGrossShare !== undefined) {
+          organizerShare = Number(metadataObj.organizerGrossShare);
+        } else {
+          const subtotal = metadataObj.subtotal !== undefined
+            ? Number(metadataObj.subtotal)
+            : (Number(reg.amountPaid) / (1 + participantRate));
+          organizerShare = subtotal * (1 - tenantRate);
+        }
         eventRevenue += organizerShare;
         eventConfirmed++;
         confirmedRegistrationsCount++;
@@ -303,7 +318,18 @@ const barGraphHeight = 160;
             Dashboard Geral
           </h1>
         </div>
-        <div class="flex items-center gap-4">
+        <div class="flex flex-wrap items-center gap-3">
+          <a
+            href="/painel-organizador/conta-recebimento"
+            class={`border text-xs uppercase px-4 py-3 tracking-widest font-extrabold transition-all duration-200 inline-flex items-center gap-2 ${
+              canTenantPublishPaidEvent(tenant)
+                ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10'
+                : 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20'
+            }`}
+          >
+            <span class={`w-2 h-2 ${canTenantPublishPaidEvent(tenant) ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`}></span>
+            Conta de Recebimento
+          </a>
           <a
             href="/painel-organizador/eventos/novo"
             class="bg-emerald-500 hover:bg-emerald-600 text-black text-xs uppercase px-5 py-3 tracking-widest font-extrabold transition-all duration-200"
@@ -316,6 +342,25 @@ const barGraphHeight = 160;
 
     <!-- Métricas Consolidadas -->
     <section class="max-w-7xl mx-auto px-6 py-12 space-y-12 flex-grow w-full">
+      {!canTenantPublishPaidEvent(tenant) && (
+        <div class="bg-amber-500/10 border border-amber-500/40 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 font-mono text-xs">
+          <div class="space-y-1">
+            <div class="font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+              ⚠ Conta de Recebimento Asaas: {tenant?.asaasAccountStatus || 'NOT_CONFIGURED'}
+            </div>
+            <p class="font-sans text-ink-muted text-xs leading-relaxed">
+              Eventos gratuitos podem ser publicados normalmente. Para publicar <strong class="text-ink">eventos pagos</strong> e receber automaticamente via Split Asaas, configure e conclua a aprovação da sua Conta de Recebimento.
+            </p>
+          </div>
+          <a
+            href="/painel-organizador/conta-recebimento"
+            class="bg-amber-500 hover:bg-amber-600 text-black px-5 py-3 font-extrabold uppercase tracking-widest shrink-0 text-center transition-colors"
+          >
+            Configurar Conta &rarr;
+          </a>
+        </div>
+      )}
+
       <!-- Grid de Métricas HUD -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 font-mono">
         <div class="bg-surface-alt border border-ink-muted/20 p-5 relative shadow-sm">
@@ -323,7 +368,9 @@ const barGraphHeight = 160;
           <div class="text-3xl font-bold text-ink mt-2">
             {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(totalRevenue)}
           </div>
-          <div class="text-[11px] text-emerald-600 dark:text-emerald-400 uppercase mt-2">Repasse integral (Taxa administrativa transferida ao participante)</div>
+          <div class="text-[11px] text-emerald-600 dark:text-emerald-400 uppercase mt-2">
+            Split automático Asaas (Taxa Tenant: {resolveTenantCommissionRate(tenant).toFixed(2)}%)
+          </div>
           <div class="absolute top-0 right-0 w-3 h-3 border-t border-r border-ink-muted/20"></div>
         </div>
 

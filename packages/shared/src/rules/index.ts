@@ -1,4 +1,5 @@
 export * from './pricing';
+export * from './asaas-split';
 export * from './batch-resolver';
 export * from './eligibility';
 export * from './batch-validation';

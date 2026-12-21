@@ -9,21 +9,37 @@ generator client {
 }
 
 model Tenant {
-  id             String         @id
-  name           String
-  commissionRate Decimal        @default(10.00) @db.Decimal(5, 2)
-  deletedAt      DateTime?
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  users          User[]
-  events         Event[]
-  categories     Category[]
-  batches        Batch[]
-  coupons        Coupon[]
-  registrations  Registration[]
-  payments       Payment[]
+  id                          String         @id
+  name                        String
+  commissionRate              Decimal        @default(10.00) @db.Decimal(5, 2)
+  // Subconta & Split Asaas (Não-BaaS ou Wallet Existente — sem apiKey)
+  asaasAccountId              String?        @unique
+  asaasWalletId               String?        @unique
+  asaasAccountMode            String         @default("NONE") // NONE, SUBACCOUNT, EXTERNAL_WALLET
+  asaasAccountStatus          String         @default("NOT_CONFIGURED") // NOT_CONFIGURED, PENDING, AWAITING_APPROVAL, APPROVED, REJECTED
+  asaasCommercialInfoStatus   String?        // PENDING, AWAITING_APPROVAL, APPROVED, REJECTED
+  asaasDocumentationStatus    String?        // PENDING, AWAITING_APPROVAL, APPROVED, REJECTED
+  asaasBankAccountStatus      String?        // PENDING, AWAITING_APPROVAL, APPROVED, REJECTED
+  asaasCommercialInfoExpiring Boolean        @default(false)
+  asaasCommercialInfoExpired  Boolean        @default(false)
+  asaasCpfCnpj                String?
+  asaasEmail                  String?
+  asaasAccountNumber          Json?          // { agency, account, accountDigit }
+  asaasActivationResentAt     DateTime?
+  asaasConfiguredAt           DateTime?
+  deletedAt                   DateTime?
+  createdAt                   DateTime       @default(now())
+  updatedAt                   DateTime       @updatedAt
+  users                       User[]
+  events                      Event[]
+  categories                  Category[]
+  batches                     Batch[]
+  coupons                     Coupon[]
+  registrations               Registration[]
+  payments                    Payment[]
 
   @@index([deletedAt])
+  @@index([asaasAccountStatus])
 }
 
 model User {
@@ -213,24 +229,60 @@ model Registration {
 }
 
 model Payment {
-  id               String       @id @default(uuid())
-  tenantId         String
-  tenant           Tenant       @relation(fields: [tenantId], references: [id])
-  registrationId   String       @unique
-  registration     Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
-  gatewayPaymentId String?      @unique // ID retornado pelo gateway de pagamento
-  amount           Decimal      @db.Decimal(10, 2)
-  status           String       @default("PENDING") // PENDING, PAID, OVERDUE, REFUNDED, FAILED
-  method           String       // PIX, CREDIT_CARD
-  pixQrCode        String?      @db.Text // Texto do copia e cola PIX
-  pixExpiration    DateTime?
-  creditCardBrand  String?
-  creditCardLast4  String?
-  createdAt        DateTime     @default(now())
-  updatedAt        DateTime     @updatedAt
+  id                      String       @id @default(uuid())
+  tenantId                String
+  tenant                  Tenant       @relation(fields: [tenantId], references: [id])
+  registrationId          String       @unique
+  registration            Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  gatewayPaymentId        String?      @unique // ID retornado pelo gateway de pagamento
+  amount                  Decimal      @db.Decimal(10, 2)
+  netAmount               Decimal?     @db.Decimal(10, 2) // Valor líquido pós tarifa Asaas
+  subtotalAmount          Decimal?     @db.Decimal(10, 2) // Valor líquido do lote pós cupom
+  participantFeeAmount    Decimal?     @db.Decimal(10, 2) // Taxa administrativa cobrada do participante
+  tenantCommissionAmount  Decimal?     @db.Decimal(10, 2) // Taxa administrativa retida do Tenant
+  organizerGrossAmount    Decimal?     @db.Decimal(10, 2) // subtotal - tenantCommissionAmount
+  platformGrossAmount     Decimal?     @db.Decimal(10, 2) // participantFee + tenantCommissionAmount
+  splitWalletId           String?
+  splitPercentualValue    Decimal?     @db.Decimal(7, 4)  // Até 4 casas decimais conforme Asaas
+  asaasSplitId            String?
+  splitStatus             String       @default("NOT_APPLICABLE") // NOT_APPLICABLE, PENDING, AWAITING_CREDIT, DONE, CANCELLED, REFUNDED, BLOCKED_BY_VALUE_DIVERGENCE
+  splitActualValue        Decimal?     @db.Decimal(10, 2)
+  splitCancellationReason String?
+  splitSettledAt          DateTime?
+  splitBlockedAt          DateTime?
+  status                  String       @default("PENDING") // PENDING, PAID, OVERDUE, REFUNDED, FAILED
+  method                  String       // PIX, CREDIT_CARD
+  pixQrCode               String?      @db.Text // Texto do copia e cola PIX
+  pixExpiration           DateTime?
+  creditCardBrand         String?
+  creditCardLast4         String?
+  createdAt               DateTime     @default(now())
+  updatedAt               DateTime     @updatedAt
 
   @@index([tenantId])
   @@index([status])
+  @@index([splitStatus])
+  @@index([asaasSplitId])
+}
+
+model WebhookEvent {
+  id              String    @id @default(uuid())
+  provider        String    @default("asaas")
+  externalEventId String    @unique
+  eventType       String
+  asaasAccountId  String?
+  tenantId        String?
+  status          String    @default("PENDING") // PENDING, PROCESSING, DONE, IGNORED, FAILED
+  payload         Json
+  errorMessage    String?
+  processedAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([eventType])
+  @@index([status])
+  @@index([asaasAccountId])
+  @@index([tenantId])
 }
 
 model SystemLog {

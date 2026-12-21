@@ -55,6 +55,7 @@ interface RegistrationFormProps {
   kitSizes?: string[];
   categories: Category[];
   batches: CategoryBatch[];
+  participantFeeRate?: number;
   commissionRate?: number;
   contractText?: string | null;
   contractPdf?: string | null;
@@ -70,6 +71,7 @@ export default function RegistrationForm({
   kitSizes = [],
   categories,
   batches,
+  participantFeeRate,
   commissionRate = 0,
   contractText = null,
   contractPdf = null,
@@ -163,12 +165,14 @@ export default function RegistrationForm({
     selectedCategoryEligibility.eligible
   );
 
-  // Cálculo de Preço via regra pura compartilhada
+  // Cálculo de Preço via regra pura compartilhada (taxa do participante é independente da taxa do Tenant)
+  const resolvedParticipantFeeRate =
+    participantFeeRate !== undefined ? participantFeeRate : commissionRate;
   const basePrice = activeBatch ? Number(activeBatch.price) : 0;
   const orderCalc = calcOrder({
     basePrice,
     coupon: appliedCoupon,
-    feeRate: commissionRate,
+    participantFeeRate: resolvedParticipantFeeRate,
   });
 
   // VULNERABILIDADE ELIMINADA: isFree é estritamente condicionado à existência de um lote ativo válido

@@ -1,6 +1,8 @@
 ---
 import BaseLayout from '../../../layouts/BaseLayout.astro';
+import { canTenantPublishPaidEvent } from '@syncflow/shared';
 import NewEventForm from '../../../components/react/NewEventForm';
+import { prisma } from '../../../lib/server/prisma';
 import { getOrSyncAuthenticatedUser } from '../../../lib/server/auth-guard';
 
 const user = await getOrSyncAuthenticatedUser(Astro.locals);
@@ -14,6 +16,12 @@ if (user.role !== 'ORGANIZER' && user.role !== 'ADMIN') {
 }
 
 const isAdmin = user.role === 'ADMIN';
+const tenant =
+  !isAdmin && user.tenantId
+    ? await prisma.tenant.findUnique({ where: { id: user.tenantId } })
+    : null;
+const showReceivingAccountWarning =
+  !isAdmin && !canTenantPublishPaidEvent(tenant);
 ---
 
 <BaseLayout title="Criar Novo — Painel Organizador">
@@ -32,7 +40,21 @@ const isAdmin = user.role === 'ADMIN';
   </section>
 
   <!-- Área do Formulário -->
-  <section class="max-w-6xl mx-auto px-6 py-12 flex-grow w-full">
+  <section class="max-w-6xl mx-auto px-6 py-12 flex-grow w-full space-y-6">
+    {showReceivingAccountWarning && (
+      <div class="bg-amber-500/10 border border-amber-500/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 font-mono text-xs">
+        <div class="font-sans text-ink-muted">
+          <strong class="text-amber-600 dark:text-amber-400 uppercase font-mono">Aviso de Recebimento:</strong>{' '}
+          Você pode salvar este evento como rascunho agora, mas <strong class="text-ink">eventos pagos</strong> só poderão ser publicados após aprovar sua Conta de Recebimento Asaas. Eventos gratuitos são liberados imediatamente.
+        </div>
+        <a
+          href="/painel-organizador/conta-recebimento"
+          class="border border-amber-500/50 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 px-4 py-2 font-extrabold uppercase tracking-wider shrink-0 text-center"
+        >
+          Conta de Recebimento
+        </a>
+      </div>
+    )}
     <NewEventForm client:load isAdmin={isAdmin} />
   </section>
 </BaseLayout>

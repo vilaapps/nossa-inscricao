@@ -6,6 +6,7 @@ async function main() {
   console.log('🌱 Iniciando seed do banco de dados...');
 
   // 1. Limpeza de dados antigos para evitar duplicidades no dev local
+  await prisma.webhookEvent.deleteMany({});
   await prisma.payment.deleteMany({});
   await prisma.registration.deleteMany({});
   await prisma.coupon.deleteMany({});
@@ -17,12 +18,18 @@ async function main() {
 
   console.log('🧹 Limpeza concluída.');
 
-  // 2. Criar Tenant
+  // 2. Criar Tenant (com conta de recebimento de desenvolvimento aprovada para testes de Split)
   const tenant = await prisma.tenant.create({
     data: {
       id: 'tenant-1',
       name: 'Corrida Brasil Organizações',
       commissionRate: 10.00,
+      asaasAccountMode: 'EXTERNAL_WALLET',
+      asaasAccountStatus: 'APPROVED',
+      asaasWalletId:
+        process.env.SEED_ORGANIZER_WALLET_ID ||
+        '48548710-9baa-4ec1-a11f-9010193527c6',
+      asaasConfiguredAt: new Date(),
     },
   });
   console.log(`🏢 Tenant criado: ${tenant.name} (${tenant.id})`);
@@ -64,7 +71,7 @@ async function main() {
       registrationOpensAt: new Date('2026-01-01T00:00:00Z'),
       hasKit: true,
       kitSizes: ['P', 'M', 'G', 'GG'],
-      adminFeeRate: null, // Usa o padrão do tenant (10%)
+      adminFeeRate: 5.00, // Taxa do participante (5%) independente da comissão do Tenant (10% no Split)
       status: 'PUBLISHED',
       availableSlots: 1500,
     },

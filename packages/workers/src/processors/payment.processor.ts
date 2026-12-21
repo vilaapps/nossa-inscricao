@@ -2,7 +2,12 @@ import { Job } from 'bullmq';
 import { prisma } from '../services/prisma.service';
 import { asaasService } from '../services/asaas.service';
 import { getQueue } from '../config/queues';
-import { QueueName, PaymentJobData, EmailJobData } from '@syncflow/shared';
+import {
+  QueueName,
+  PaymentJobData,
+  EmailJobData,
+  isPlatformTenant,
+} from '@syncflow/shared';
 
 const CUSTOMER_CACHE_TTL_MS = 30 * 60 * 1000;
 const TENANT_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -39,7 +44,7 @@ function setCachedCustomerId(cacheKey: string, id: string, now: number): void {
   asaasCustomerCache.set(cacheKey, { id, expiresAt: now + CUSTOMER_CACHE_TTL_MS });
 }
 
-// Processador encarregado de criar clientes e emitir cobranças no Asaas (PIX ou Token PCI-DSS)
+// Processador encarregado de criar clientes e emitir cobranças no Asaas (PIX ou Token PCI-DSS) com Split percentual
 export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
   const {
     registrationId,
@@ -53,6 +58,8 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
     creditCardToken,
     creditCardBrand,
     creditCardLast4,
+    financialBreakdown,
+    splitConfig,
   } = job.data;
 
   const now = Date.now();
@@ -69,6 +76,16 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
     }
 
     verifiedTenantCache.set(tenantId, now + TENANT_CACHE_TTL_MS);
+  }
+
+  // 1.5 Guarda Fail-Closed: tenant parceiro com repasse > 0% exige instrução de Split válida
+  const requiresPartnerSplit =
+    !isPlatformTenant(tenantId) &&
+    (financialBreakdown?.organizerSplitPercent ?? 0) > 0;
+  if (requiresPartnerSplit && !splitConfig?.walletId) {
+    throw new Error(
+      `Split configuration required for partner tenant ${tenantId}`,
+    );
   }
 
   // 2. Reutiliza customerId já resolvido (tokenização, cache em memória ou busca/criação no Asaas)
@@ -108,9 +125,29 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
       value: amount,
       dueDate,
       externalReference: registrationId,
+      ...(splitConfig ? { split: [splitConfig] } : {}),
       ...(creditCardToken ? { creditCardToken } : {}),
     });
   }
+
+  const firstSplit = Array.isArray(asaasPayment.split)
+    ? asaasPayment.split[0]
+    : null;
+  const splitFields = {
+    netAmount:
+      typeof asaasPayment.netValue === 'number' ? asaasPayment.netValue : null,
+    subtotalAmount: financialBreakdown?.subtotal ?? null,
+    participantFeeAmount: financialBreakdown?.participantFee ?? null,
+    tenantCommissionAmount: financialBreakdown?.tenantCommissionAmount ?? null,
+    organizerGrossAmount: financialBreakdown?.organizerGrossShare ?? null,
+    platformGrossAmount: financialBreakdown?.platformGrossShare ?? null,
+    splitWalletId: splitConfig?.walletId ?? null,
+    splitPercentualValue: splitConfig?.percentualValue ?? null,
+    asaasSplitId: firstSplit?.id ?? null,
+    splitStatus: splitConfig
+      ? firstSplit?.status || 'PENDING'
+      : 'NOT_APPLICABLE',
+  };
 
   // 4. Fluxo específico de PIX (busca copia e cola do QRCode)
   if (method === 'PIX') {
@@ -129,6 +166,7 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
         pixExpiration: pixDetails.expirationDate
           ? new Date(pixDetails.expirationDate)
           : null,
+        ...splitFields,
       },
       update: {
         gatewayPaymentId: asaasPayment.id,
@@ -137,6 +175,7 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
         pixExpiration: pixDetails.expirationDate
           ? new Date(pixDetails.expirationDate)
           : null,
+        ...splitFields,
       },
     });
 
@@ -174,12 +213,14 @@ export async function processPayment(job: Job<PaymentJobData>): Promise<void> {
         method: 'CREDIT_CARD',
         creditCardBrand: creditCardBrand ?? null,
         creditCardLast4: creditCardLast4 ?? null,
+        ...splitFields,
       },
       update: {
         gatewayPaymentId: asaasPayment.id,
         status,
         creditCardBrand: creditCardBrand ?? null,
         creditCardLast4: creditCardLast4 ?? null,
+        ...splitFields,
       },
     });
 

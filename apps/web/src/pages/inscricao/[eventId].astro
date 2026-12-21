@@ -1,6 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { effectiveFeeRate, getCategoryBatchStatus, sanitizeStorageAssetUrl } from '@syncflow/shared';
+import { resolveParticipantFeeRate, getCategoryBatchStatus, sanitizeStorageAssetUrl } from '@syncflow/shared';
 import RegistrationForm from '../../components/react/RegistrationForm';
 import { prisma } from '../../lib/server/prisma';
 
@@ -58,8 +58,8 @@ if (!hasAnyOpenCategory) {
   return Astro.redirect(`/eventos/${event.slug}`);
 }
 
-// Taxa administrativa efetiva (respeita override do evento, inclusive 0%)
-const commissionRate = effectiveFeeRate(event, event.tenant);
+// Taxa administrativa cobrada do participante final (Event.adminFeeRate; 0% por padrão, independente da taxa do Tenant)
+const participantFeeRate = resolveParticipantFeeRate(event);
 
 // Serializar explicitamente categorias e lotes para garantir integridade na fronteira Astro/React
 const serializedCategories = event.categories.map((cat) => ({
@@ -129,7 +129,7 @@ const safeContractPdf = sanitizeStorageAssetUrl(event.contractPdf, process.env.P
       kitSizes={event.kitSizes}
       categories={serializedCategories}
       batches={serializedBatches}
-      commissionRate={commissionRate}
+      participantFeeRate={participantFeeRate}
       contractText={event.contractText || null}
       contractPdf={safeContractPdf}
     />

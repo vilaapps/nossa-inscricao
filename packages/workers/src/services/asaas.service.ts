@@ -4,12 +4,21 @@ export interface AsaasCustomerInput {
   email?: string;
 }
 
+export interface AsaasPaymentSplitInput {
+  walletId: string;
+  percentualValue?: number;
+  fixedValue?: number;
+  externalReference?: string;
+  description?: string;
+}
+
 export interface AsaasPaymentInput {
   customerId: string;
   billingType: 'PIX' | 'CREDIT_CARD';
   value: number;
   dueDate: string;
   externalReference?: string;
+  split?: AsaasPaymentSplitInput[];
   creditCardToken?: string;
   creditCard?: {
     holderName: string;
@@ -58,7 +67,6 @@ export class AsaasService {
     };
   }
 
-  // Busca um cliente existente no Asaas pelo CPF/CNPJ ou Email
   async findCustomer(
     cpfCnpj: string,
     email?: string,
@@ -96,7 +104,6 @@ export class AsaasService {
     return null;
   }
 
-  // Cria um cliente no gateway do Asaas
   async createCustomer(
     input: AsaasCustomerInput,
     customApiKey?: string,
@@ -122,7 +129,6 @@ export class AsaasService {
     return data.id;
   }
 
-  // Busca uma cobrança existente pelo externalReference (idempotência em retries)
   async findPaymentByExternalReference(
     externalReference: string,
     customApiKey?: string,
@@ -156,7 +162,6 @@ export class AsaasService {
     return null;
   }
 
-  // Cria uma cobrança (PIX ou Cartão de Crédito via Token PCI-DSS)
   async createPayment(
     input: AsaasPaymentInput,
     customApiKey?: string,
@@ -168,6 +173,10 @@ export class AsaasService {
       dueDate: input.dueDate,
       externalReference: input.externalReference,
     };
+
+    if (input.split && input.split.length > 0) {
+      body.split = input.split;
+    }
 
     if (input.billingType === 'CREDIT_CARD') {
       if (input.creditCardToken) {
@@ -198,7 +207,48 @@ export class AsaasService {
     return response.json();
   }
 
-  // Retorna os dados de copia-e-cola e expiração do PIX
+  async getPayment(paymentId: string, customApiKey?: string): Promise<any> {
+    const response = await fetch(
+      `${this.baseUrl}/payments/${encodeURIComponent(paymentId)}`,
+      {
+        method: 'GET',
+        headers: this.getHeaders(customApiKey),
+      },
+    );
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(
+        `Failed to retrieve Asaas payment: ${response.statusText} - ${errorText}`,
+      );
+    }
+
+    return response.json();
+  }
+
+  async listPaidSplits(
+    paymentId: string,
+    customApiKey?: string,
+  ): Promise<any[]> {
+    const response = await fetch(
+      `${this.baseUrl}/payments/splits/paid?paymentId=${encodeURIComponent(paymentId)}`,
+      {
+        method: 'GET',
+        headers: this.getHeaders(customApiKey),
+      },
+    );
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(
+        `Failed to list Asaas paid splits: ${response.statusText} - ${errorText}`,
+      );
+    }
+
+    const data: any = await response.json();
+    return Array.isArray(data?.data) ? data.data : [];
+  }
+
   async getPixQrCode(
     paymentId: string,
     customApiKey?: string,
@@ -225,7 +275,6 @@ export class AsaasService {
     };
   }
 
-  // Cancela/exclui uma cobrança pendente
   async deletePayment(paymentId: string, customApiKey?: string): Promise<void> {
     const response = await fetch(
       `${this.baseUrl}/payments/${encodeURIComponent(paymentId)}`,
@@ -243,7 +292,6 @@ export class AsaasService {
     }
   }
 
-  // Estorna um pagamento já efetuado
   async refundPayment(
     paymentId: string,
     value?: number,

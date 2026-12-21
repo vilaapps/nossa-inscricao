@@ -3,6 +3,8 @@ import {
   validateEventPayload,
   normalizeEventPayload,
   validateBatchPlan,
+  isPaidEvent,
+  canTenantPublishPaidEvent,
   sanitizeGoogleMapsEmbedUrl,
   sanitizeYouTubeEmbedUrl,
   sanitizeStorageAssetUrl,
@@ -66,6 +68,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
 
     const event = await prisma.event.findUnique({
       where: { id: eventId },
+      include: { tenant: true },
     });
 
     if (!event || event.deletedAt) {
@@ -220,6 +223,31 @@ export const POST: APIRoute = async ({ request, locals }) => {
 
     const targetStatus =
       isAdmin && event.status === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT';
+
+    // Guarda Fail-Closed: se evento permanecer PUBLISHED e possuir lote pago, exige conta Asaas APPROVED
+    if (targetStatus === 'PUBLISHED') {
+      const incomingBatches: Array<{ price?: unknown }> = [];
+      for (const cat of categories) {
+        const cBatches =
+          cat.batches && cat.batches.length > 0 ? cat.batches : batches;
+        if (Array.isArray(cBatches)) {
+          incomingBatches.push(...cBatches);
+        }
+      }
+      if (
+        isPaidEvent(incomingBatches) &&
+        !canTenantPublishPaidEvent(event.tenant)
+      ) {
+        return jsonResponse(
+          {
+            message:
+              'Não é possível manter publicado um evento com lotes pagos sem a Conta de Recebimento Asaas da organização aprovada.',
+            code: 'TENANT_RECEIVING_ACCOUNT_NOT_APPROVED',
+          },
+          422,
+        );
+      }
+    }
 
     const slug = String(title)
       .toLowerCase()

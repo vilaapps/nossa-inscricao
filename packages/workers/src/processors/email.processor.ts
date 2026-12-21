@@ -98,6 +98,63 @@ export function buildHtmlTemplate(
         <p>Por favor, acesse a página do evento e confira os lotes vigentes para efetuar uma nova inscrição.</p>
       </div>
     `;
+  } else if (templateId === 'SUBACCOUNT_APPROVED') {
+    const userName = escapeHtml(variables.userName || 'Organizador');
+    const organizationName = escapeHtml(variables.organizationName || 'sua organização');
+
+    content = `
+      <div style="font-family: system-ui, -apple-system, sans-serif; color: #334155; line-height: 1.6; font-size: 16px;">
+        <h2 style="color: ${accentColor}; font-size: 20px; font-weight: 600; margin-top: 0;">Conta de Recebimento Aprovada!</h2>
+        <p>Olá, ${userName},</p>
+        <p>A subconta Asaas de <strong>${organizationName}</strong> foi <strong>APROVADA</strong>. Seus eventos pagos já podem ser publicados e os repasses cairão automaticamente via Split.</p>
+        <div style="margin-top: 24px; text-align: center;">
+          <a href="${escapeHtml(process.env.WEB_URL || 'https://nossainscricao.com.br')}/painel-organizador" style="background-color: ${accentColor}; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Acessar Painel Organizador</a>
+        </div>
+      </div>
+    `;
+  } else if (templateId === 'SUBACCOUNT_REJECTED') {
+    const userName = escapeHtml(variables.userName || 'Organizador');
+    const organizationName = escapeHtml(variables.organizationName || 'sua organização');
+
+    content = `
+      <div style="font-family: system-ui, -apple-system, sans-serif; color: #334155; line-height: 1.6; font-size: 16px;">
+        <h2 style="color: #ef4444; font-size: 20px; font-weight: 600; margin-top: 0;">Pendência na Conta de Recebimento</h2>
+        <p>Olá, ${userName},</p>
+        <p>A análise cadastral/documental da subconta Asaas de <strong>${organizationName}</strong> foi <strong>REPROVADA</strong>.</p>
+        <p>Acesse o aplicativo ou painel do Asaas para corrigir os documentos pendentes e liberar o recebimento de eventos pagos.</p>
+      </div>
+    `;
+  } else if (templateId === 'SUBACCOUNT_COMMERCIAL_INFO_EXPIRING') {
+    const userName = escapeHtml(variables.userName || 'Organizador');
+    const organizationName = escapeHtml(variables.organizationName || 'sua organização');
+    const statusLabel = escapeHtml(variables.statusLabel || 'PRÓXIMA DO VENCIMENTO');
+
+    content = `
+      <div style="font-family: system-ui, -apple-system, sans-serif; color: #334155; line-height: 1.6; font-size: 16px;">
+        <h2 style="color: #d97706; font-size: 20px; font-weight: 600; margin-top: 0;">Confirmação Anual de Dados (${statusLabel})</h2>
+        <p>Olá, ${userName},</p>
+        <p>A confirmação anual dos dados comerciais da conta Asaas de <strong>${organizationName}</strong> está <strong>${statusLabel}</strong>.</p>
+        <p>Acesse sua conta no Asaas para confirmar ou atualizar seus dados comerciais e evitar interrupções nos repasses.</p>
+      </div>
+    `;
+  } else if (templateId === 'ADMIN_SPLIT_ALERT') {
+    const eventType = escapeHtml(variables.eventType || 'PAYMENT_SPLIT_ALERT');
+    const gatewayPaymentId = escapeHtml(variables.gatewayPaymentId || 'N/A');
+    const eventName = escapeHtml(variables.eventName || 'Evento');
+    const reason = escapeHtml(variables.reason || 'Não informado');
+
+    content = `
+      <div style="font-family: system-ui, -apple-system, sans-serif; color: #334155; line-height: 1.6; font-size: 16px;">
+        <h2 style="color: #ef4444; font-size: 20px; font-weight: 600; margin-top: 0;">Alerta Operacional de Split Asaas</h2>
+        <p><strong>Evento Webhook:</strong> ${eventType}</p>
+        <p><strong>Cobrança Asaas:</strong> ${gatewayPaymentId}</p>
+        <p><strong>Evento SyncFlow:</strong> ${eventName}</p>
+        <p><strong>Motivo:</strong> ${reason}</p>
+        <div style="margin-top: 24px; text-align: center;">
+          <a href="${escapeHtml(process.env.WEB_URL || 'https://nossainscricao.com.br')}/admin/dashboard" style="background-color: #ef4444; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Abrir Auditoria de Split</a>
+        </div>
+      </div>
+    `;
   } else {
     const userName = escapeHtml(variables.userName || 'Participante');
     const fields = Object.entries(variables)
