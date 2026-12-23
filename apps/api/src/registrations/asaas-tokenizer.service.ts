@@ -36,8 +36,16 @@ export class AsaasTokenizerService {
       : 'https://api-sandbox.asaas.com/v3';
   }
 
+  private static readonly USER_AGENT = 'NossaInscricao-SyncFlow/1.0';
+
   private getHeaders(): Record<string, string> {
     let key = (process.env.ASAAS_API_KEY || '').trim();
+    if (
+      (key.startsWith('"') && key.endsWith('"')) ||
+      (key.startsWith("'") && key.endsWith("'"))
+    ) {
+      key = key.slice(1, -1).trim();
+    }
     if (key.startsWith('$$')) {
       key = key.slice(1);
     }
@@ -48,6 +56,7 @@ export class AsaasTokenizerService {
     }
     return {
       'Content-Type': 'application/json',
+      'User-Agent': AsaasTokenizerService.USER_AGENT,
       access_token: key,
     };
   }

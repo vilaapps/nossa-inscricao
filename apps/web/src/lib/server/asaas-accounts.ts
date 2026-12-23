@@ -30,22 +30,36 @@ export interface AsaasSplitUpdateItem {
   description?: string;
 }
 
+const ASAAS_USER_AGENT = 'NossaInscricao-SyncFlow/1.0';
+
 function getAsaasBaseUrl(): string {
   return process.env.ASAAS_ENVIRONMENT === 'production'
     ? 'https://api.asaas.com/v3'
     : 'https://api-sandbox.asaas.com/v3';
 }
 
-function getAsaasHeaders(): Record<string, string> {
-  let key = (process.env.ASAAS_API_KEY || '').trim();
+function normalizeAsaasApiKey(raw?: string): string {
+  let key = (raw || '').trim();
+  if (
+    (key.startsWith('"') && key.endsWith('"')) ||
+    (key.startsWith("'") && key.endsWith("'"))
+  ) {
+    key = key.slice(1, -1).trim();
+  }
   if (key.startsWith('$$')) {
     key = key.slice(1);
   }
+  return key;
+}
+
+function getAsaasHeaders(): Record<string, string> {
+  const key = normalizeAsaasApiKey(process.env.ASAAS_API_KEY);
   if (!key) {
     throw new Error('ASAAS_API_KEY não configurada no servidor.');
   }
   return {
     'Content-Type': 'application/json',
+    'User-Agent': ASAAS_USER_AGENT,
     access_token: key,
   };
 }
@@ -60,7 +74,13 @@ function parseAsaasError(rawText: string, fallback: string): string {
         .join(' | ');
     }
   } catch {
-    // fallback para texto bruto sanitizado
+    const sanitized = rawText
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (sanitized.length > 0 && sanitized.length <= 200) {
+      return `${fallback} (${sanitized})`;
+    }
   }
   return fallback;
 }
@@ -88,12 +108,15 @@ function buildSubaccountWebhooksConfig(): {
 
   if (isHttpsUrl && hasValidToken && hasAlertEmail) {
     const cleanBase = rawApiUrl.replace(/\/+$/, '');
+    const webhookUrl = cleanBase.endsWith('/api')
+      ? `${cleanBase}/webhooks/asaas`
+      : `${cleanBase}/api/webhooks/asaas`;
     return {
       webhookRegistered: true,
       webhooks: [
         {
           name: 'SyncFlow Account Status',
-          url: `${cleanBase}/webhooks/asaas`,
+          url: webhookUrl,
           email: alertEmail,
           sendType: 'SEQUENTIALLY',
           interrupted: false,
