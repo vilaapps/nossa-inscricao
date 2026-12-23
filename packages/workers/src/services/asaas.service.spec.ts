@@ -39,13 +39,17 @@ describe('AsaasService', () => {
     expect((service as any).globalApiKey).toBe('');
   });
 
-  // deve limpar cifrão extra se chave iniciar com cifrão duplo ($$)
-  it('should clean duplicate dollar signs if API key starts with $$', () => {
+  // deve limpar cifrão extra e aspas acidentais na chave de API
+  it('should clean duplicate dollar signs and surrounding quotes on API keys', () => {
     // Arrange
     const service = new AsaasService('$$aact_test_key', false);
+    const doubleQuoted = new AsaasService('"$aact_double_quoted"', false);
+    const singleQuoted = new AsaasService("'$$aact_single_quoted'", false);
 
     // Act & Assert
     expect((service as any).globalApiKey).toBe('$aact_test_key');
+    expect((doubleQuoted as any).globalApiKey).toBe('$aact_double_quoted');
+    expect((singleQuoted as any).globalApiKey).toBe('$aact_single_quoted');
   });
 
   // deve lancar erro se nenhuma chave de API for fornecida
@@ -88,6 +92,7 @@ describe('AsaasService', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'User-Agent': 'NossaInscricao-SyncFlow/1.0',
           'access_token': 'test-global-key',
         },
         body: JSON.stringify(input),
@@ -118,6 +123,7 @@ describe('AsaasService', () => {
       expect.objectContaining({
         headers: {
           'Content-Type': 'application/json',
+          'User-Agent': 'NossaInscricao-SyncFlow/1.0',
           'access_token': customKey,
         },
       })
@@ -446,6 +452,7 @@ describe('AsaasService', () => {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
+          'User-Agent': 'NossaInscricao-SyncFlow/1.0',
           'access_token': 'test-global-key',
         },
       })
@@ -565,6 +572,7 @@ describe('AsaasService', () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'User-Agent': 'NossaInscricao-SyncFlow/1.0',
             'access_token': 'test-global-key',
           },
           body: undefined,
@@ -590,6 +598,7 @@ describe('AsaasService', () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'User-Agent': 'NossaInscricao-SyncFlow/1.0',
             'access_token': 'tenant-key',
           },
           body: JSON.stringify({ value: 50, description: 'Organização cancelada' }),

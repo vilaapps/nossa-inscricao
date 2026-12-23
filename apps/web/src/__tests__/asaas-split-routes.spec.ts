@@ -116,8 +116,72 @@ describe('Asaas Subaccounts, External Wallet, Split Reprocess & Paid Event Guard
         'https://api-sandbox.asaas.com/v3/accounts',
         expect.objectContaining({
           method: 'POST',
+          headers: expect.objectContaining({
+            'User-Agent': 'NossaInscricao-SyncFlow/1.0',
+            access_token: '$aact_sandbox_key',
+          }),
+          body: expect.stringContaining(
+            '"url":"https://api.nossainscricao.com.br/api/webhooks/asaas"',
+          ),
+        }),
+      );
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://api-sandbox.asaas.com/v3/accounts',
+        expect.objectContaining({
           body: expect.stringContaining('ACCOUNT_STATUS_GENERAL_APPROVAL_APPROVED'),
         }),
+      );
+    });
+
+    it('avoids double /api in webhook URL, strips outer quotes on ASAAS_API_KEY, and surfaces plain-text error details', async () => {
+      vi.stubEnv('ASAAS_API_KEY', '"$aact_quoted_key"');
+      vi.stubEnv('API_PUBLIC_URL', 'https://api.nossainscricao.com.br/api/');
+
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: 'acc_quoted',
+          walletId: VALID_WALLET,
+          email: 'org@corrida.com',
+          cpfCnpj: VALID_CNPJ,
+        }),
+      } as Response);
+
+      await createAsaasSubaccount({
+        name: 'Corrida BR',
+        email: 'org@corrida.com',
+        cpfCnpj: VALID_CNPJ,
+        personType: 'JURIDICA',
+        companyType: 'LIMITED',
+        mobilePhone: '11999998888',
+        incomeValue: 20000,
+        address: 'Av Paulista',
+        addressNumber: '100',
+        province: 'Bela Vista',
+        postalCode: '01310100',
+      });
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://api-sandbox.asaas.com/v3/accounts',
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            'User-Agent': 'NossaInscricao-SyncFlow/1.0',
+            access_token: '$aact_quoted_key',
+          }),
+          body: expect.stringContaining(
+            '"url":"https://api.nossainscricao.com.br/api/webhooks/asaas"',
+          ),
+        }),
+      );
+
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        text: async () => 'Acesso negado. Code: 999888',
+      } as Response);
+
+      await expect(getAsaasSubaccount('acc_denied')).rejects.toThrow(
+        'Não foi possível consultar a subconta Asaas (403). (Acesso negado. Code: 999888)',
       );
     });
 

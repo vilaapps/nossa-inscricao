@@ -37,6 +37,8 @@ export interface AsaasPaymentInput {
   };
 }
 
+const ASAAS_USER_AGENT = 'NossaInscricao-SyncFlow/1.0';
+
 export class AsaasService {
   private readonly baseUrl: string;
   private readonly globalApiKey: string;
@@ -49,20 +51,35 @@ export class AsaasService {
       ? 'https://api.asaas.com/v3'
       : 'https://api-sandbox.asaas.com/v3';
 
-    let key = apiKey ?? process.env.ASAAS_API_KEY ?? '';
+    this.globalApiKey = this.normalizeApiKey(
+      apiKey ?? process.env.ASAAS_API_KEY ?? '',
+    );
+  }
+
+  private normalizeApiKey(raw: string): string {
+    let key = raw.trim();
+    if (
+      (key.startsWith('"') && key.endsWith('"')) ||
+      (key.startsWith("'") && key.endsWith("'"))
+    ) {
+      key = key.slice(1, -1).trim();
+    }
     if (key.startsWith('$$')) {
       key = key.slice(1);
     }
-    this.globalApiKey = key;
+    return key;
   }
 
   private getHeaders(customApiKey?: string): Record<string, string> {
-    const key = customApiKey || this.globalApiKey;
+    const key = customApiKey
+      ? this.normalizeApiKey(customApiKey)
+      : this.globalApiKey;
     if (!key) {
       throw new Error('Asaas API key is missing');
     }
     return {
       'Content-Type': 'application/json',
+      'User-Agent': ASAAS_USER_AGENT,
       access_token: key,
     };
   }

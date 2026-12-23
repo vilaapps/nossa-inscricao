@@ -76,14 +76,17 @@ describe('AsaasTokenizerService', () => {
       1,
       'https://api-sandbox.asaas.com/v3/customers?cpfCnpj=12345678900',
       expect.objectContaining({
-        headers: expect.objectContaining({ access_token: '$aact_test_secret' }),
+        headers: expect.objectContaining({
+          'User-Agent': 'NossaInscricao-SyncFlow/1.0',
+          access_token: '$aact_test_secret',
+        }),
       }),
     );
   });
 
   it('should create customer in production URL when not found and fallback last4/brand', async () => {
     process.env.ASAAS_ENVIRONMENT = 'production';
-    process.env.ASAAS_API_KEY = '$aact_prod_secret';
+    process.env.ASAAS_API_KEY = '"$aact_prod_secret"';
 
     global.fetch = jest
       .fn()
@@ -122,7 +125,12 @@ describe('AsaasTokenizerService', () => {
     expect(global.fetch).toHaveBeenNthCalledWith(
       3,
       'https://api.asaas.com/v3/creditCard/tokenizeCreditCard',
-      expect.any(Object),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'User-Agent': 'NossaInscricao-SyncFlow/1.0',
+          access_token: '$aact_prod_secret',
+        }),
+      }),
     );
   });
 
